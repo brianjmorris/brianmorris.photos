@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { verifyDerivativeJpeg } from '../src/photo-review/derivative-jpeg.ts';
+import { fitDerivative } from '../src/photo-review/derivative-recipe.ts';
 import {
   addRequiredTags,
   draftDetails,
@@ -17,6 +19,92 @@ import {
 const a = { tagId: 'a', name: 'Harbour' },
   b = { tagId: 'b', name: 'Winter' },
   c = { tagId: 'c', name: 'Night' };
+
+describe('protected derivative preparation', () => {
+  it('preserves common ratios in either orientation and bounds whole-pixel rounding without upscaling', () => {
+    for (const edge of [320, 640, 1280, 2400]) {
+      const landscape = fitDerivative(8256, 5504, edge);
+      const portrait = fitDerivative(5504, 8256, edge);
+      assert(landscape.width <= edge);
+      assert.equal(landscape.width * 2, landscape.height * 3);
+      assert.deepEqual(portrait, {
+        width: landscape.height,
+        height: landscape.width,
+      });
+      const odd = fitDerivative(4001, 6007, edge);
+      assert(Math.abs(odd.width - (4001 * odd.height) / 6007) <= 0.5);
+    }
+    assert.deepEqual(fitDerivative(850, 600, 320), { width: 306, height: 216 });
+    assert.deepEqual(fitDerivative(123, 87, 320), { width: 123, height: 87 });
+  });
+
+  it('rejects private JPEG segments before or between scans and after the image', () => {
+    const soi = [0xff, 0xd8];
+    const jfif = [
+      0xff,
+      0xe0,
+      0,
+      16,
+      ...Buffer.from('JFIF\0'),
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+    ];
+    // Only the marker envelope is relevant. Chrome exercises real JPEG decoding.
+    const frame = [0xff, 0xc2, 0, 2];
+    const scan = [0xff, 0xda, 0, 2, 3, 0xff, 0, 5, 0xff, 0xd0, 4];
+    const eoi = [0xff, 0xd9];
+    assert.doesNotThrow(() =>
+      verifyDerivativeJpeg(
+        Uint8Array.from([...soi, ...jfif, ...frame, ...scan, ...scan, ...eoi]),
+      ),
+    );
+    for (const marker of [0xe1, 0xed, 0xfe]) {
+      const privateMetadata = [0xff, marker, 0, 3, 65];
+      assert.throws(
+        () =>
+          verifyDerivativeJpeg(
+            Uint8Array.from([
+              ...soi,
+              ...privateMetadata,
+              ...frame,
+              ...scan,
+              ...eoi,
+            ]),
+          ),
+        /unexpected jpeg encoder metadata/i,
+      );
+      assert.throws(
+        () =>
+          verifyDerivativeJpeg(
+            Uint8Array.from([
+              ...soi,
+              ...frame,
+              ...scan,
+              ...privateMetadata,
+              ...scan,
+              ...eoi,
+            ]),
+          ),
+        /unexpected jpeg encoder metadata/i,
+      );
+    }
+    assert.throws(
+      () =>
+        verifyDerivativeJpeg(
+          Uint8Array.from([...soi, ...frame, ...scan, ...eoi, 0]),
+        ),
+      /invalid jpeg/i,
+    );
+  });
+});
+
 describe('local photograph selection', () => {
   it('distinguishes common, mixed and newly required tags without losing unrelated tags', () => {
     const photos = [{ tags: [a, b] }, { tags: [a, c] }];

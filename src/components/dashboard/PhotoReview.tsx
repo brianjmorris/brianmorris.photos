@@ -21,6 +21,7 @@ import {
   type ReviewTag,
 } from '../../photo-review/model.ts';
 import { previewFile } from '../../photo-review/preview.ts';
+import DerivativePreview from './DerivativePreview.tsx';
 import PhotoCaptureEditor, { OriginalCapture } from './PhotoCaptureEditor.tsx';
 import PhotoProcessingLog from './PhotoProcessingLog.tsx';
 import TagPicker, { type ChosenTag } from './TagPicker.tsx';
@@ -1141,6 +1142,13 @@ export default function PhotoReview(props: Props) {
                 </button>
               )}
               <PhotoProcessingLog events={processing?.[active.photoId] ?? []} />
+              {storedPreview && (
+                <DerivativePreview
+                  key={active.photoId}
+                  source={storedPreview}
+                  disabled={busy}
+                />
+              )}
               <div className="batch-toolbar">
                 <h2>{mode === 'local' ? 'Local batch' : 'Saved drafts'}</h2>
                 <div>

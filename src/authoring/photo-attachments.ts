@@ -252,13 +252,14 @@ export async function readDraftPhoto(
     attachment?.state === 'attached'
       ? await bucket.get(key(attachment.id))
       : null;
-  if (!photo)
+  if (!attachment || !photo)
     throw new CatalogueError('not_found', 'The attached JPEG is unavailable.');
   return new Response(photo.body, {
     headers: {
       'Content-Type': 'image/jpeg',
       'Content-Length': String(photo.size),
       'Cross-Origin-Resource-Policy': 'same-origin',
+      'X-Photo-SHA256': attachment.sha256,
     },
   });
 }

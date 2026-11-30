@@ -278,6 +278,7 @@ export async function verifyDraftAttachments(
   assert.equal(reopened.status, 200);
   assertPrivate(reopened);
   assert.equal(reopened.headers.get('Content-Type'), 'image/jpeg');
+  assert.equal(reopened.headers.get('X-Photo-SHA256'), hash(jpeg));
   assert.equal(
     reopened.headers.get('Cross-Origin-Resource-Policy'),
     'same-origin',
