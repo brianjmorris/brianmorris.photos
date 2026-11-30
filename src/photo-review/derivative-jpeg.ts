@@ -8,10 +8,11 @@ const text = new TextDecoder();
 
 // Canvas writes fresh JPEGs. Permit encoder-generated JFIF and ICC framing
 // and reject every other application segment, even between scans.
-export function verifyDerivativeJpeg(bytes: Uint8Array): void {
+export function verifyDerivativeJpeg(bytes: Uint8Array): number {
   const invalid = () => new Error('The encoder returned an invalid JPEG.');
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw invalid();
   let offset = 2;
+  let metadataOffset = offset;
   let inScan = false;
   let sawFrame = false;
   let sawScan = false;
@@ -22,6 +23,7 @@ export function verifyDerivativeJpeg(bytes: Uint8Array): void {
     } else if (bytes[offset] !== 0xff) {
       throw invalid();
     }
+    const markerStart = offset;
     do offset++;
     while (bytes[offset] === 0xff);
     const marker = bytes[offset++];
@@ -34,7 +36,7 @@ export function verifyDerivativeJpeg(bytes: Uint8Array): void {
     }
     if (marker === endMarker) {
       if (!sawScan || offset !== bytes.length) throw invalid();
-      return;
+      return metadataOffset;
     }
     if (marker < 0xc0 || marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7))
       throw invalid();
@@ -56,6 +58,8 @@ export function verifyDerivativeJpeg(bytes: Uint8Array): void {
             bytes[payload + 12] > 0 &&
             bytes[payload + 12] <= bytes[payload + 13];
       if (!allowed) throw new Error('Unexpected JPEG encoder metadata.');
+      if (marker === applicationMarker && markerStart === 2)
+        metadataOffset = end;
     } else if ((marker >= 0xe0 && marker <= 0xef) || marker === commentMarker) {
       throw new Error('Unexpected JPEG encoder metadata.');
     } else if (frameMarkers.has(marker)) {

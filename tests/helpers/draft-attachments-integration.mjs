@@ -284,6 +284,30 @@ export async function verifyDraftAttachments(
     'same-origin',
   );
   assert.deepEqual(Buffer.from(await reopened.arrayBuffer()), jpeg);
+
+  const exportMetadataPath = `${photos}/${ids[0]}/export-metadata`;
+  const anonymousExport = await worker.dispatchFetch(
+    origin + exportMetadataPath,
+  );
+  assert.equal(anonymousExport.status, 401);
+  assertPrivate(anonymousExport);
+  const exportMetadata = await send(exportMetadataPath);
+  assert.equal(exportMetadata.status, 200);
+  assertPrivate(exportMetadata);
+  assert.deepEqual(await exportMetadata.json(), {
+    creators: '',
+    credit: '',
+    copyrightOwners: '',
+    copyrightNotice: '',
+    title: '',
+    caption: '',
+    keywords: '',
+    place: '',
+    city: '',
+    region: '',
+    country: '',
+    captureDate: '',
+  });
   const duplicate = await put(ids[1], jpeg);
   assert.equal(duplicate.status, 409);
   assert.equal((await duplicate.json()).existingPhotoId, ids[0]);

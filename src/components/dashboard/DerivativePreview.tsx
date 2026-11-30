@@ -1,11 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  resolvedDerivativeRecipe,
   watermarkPlacements,
   type DerivativeRequest,
   type PreparedDerivatives,
 } from '../../photo-review/derivative-recipe.ts';
-import { prepareDraftDerivatives } from '../../photo-review/derivative-preview.ts';
+import {
+  createExportMetadata,
+  defaultExportMetadata,
+  type ExportMetadataFields,
+} from '../../photo-review/derivative-metadata.ts';
+import {
+  finalizeDerivativeExports,
+  loadDraftExportMetadata,
+  prepareDraftDerivatives,
+} from '../../photo-review/derivative-preview.ts';
+import DerivativeMetadataFields from './DerivativeMetadataFields.tsx';
 
 type PlacementChoice = DerivativeRequest['placement'];
 
@@ -20,21 +29,30 @@ interface Preview {
     bytes: number;
   }[];
   manifestUrl: string;
+  metadataSignature: string;
 }
 
 export default function DerivativePreview({
+  photoId,
   source,
   disabled,
 }: {
+  photoId: string;
   source: string;
   disabled: boolean;
 }) {
   const [placement, setPlacement] = useState<PlacementChoice>('auto');
   const [preview, setPreview] = useState<Preview>();
-  const [working, setWorking] = useState(false);
+  const [metadata, setMetadata] = useState(defaultExportMetadata);
+  const [captureDate, setCaptureDate] = useState('');
+  const [working, setWorking] = useState('');
   const [error, setError] = useState('');
+  const prepared = useRef<PreparedDerivatives | null>(null);
   const request = useRef<AbortController | null>(null);
   const urls = useRef<string[]>([]);
+  const metadataSignature = JSON.stringify(metadata);
+  const changedMetadata =
+    !!preview && preview.metadataSignature !== metadataSignature;
 
   useEffect(
     () => () => {
@@ -44,46 +62,17 @@ export default function DerivativePreview({
     [],
   );
 
-  async function prepare() {
+  async function run(
+    message: string,
+    action: (signal: AbortSignal) => Promise<void>,
+  ) {
     if (request.current || disabled) return;
     const controller = new AbortController();
     request.current = controller;
-    setWorking(true);
+    setWorking(message);
     setError('');
     try {
-      const result = await prepareDraftDerivatives(
-        source,
-        placement,
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      const manifest = {
-        sourceSha256: result.sourceSha256,
-        recipeSha256: result.recipeSha256,
-        recipe: resolvedDerivativeRecipe(result.placement),
-        variants: result.variants.map(({ image, ...details }) => ({
-          ...details,
-          filename: `photo-${details.width}x${details.height}-${details.sha256.slice(0, 12)}.jpg`,
-          bytes: image.size,
-        })),
-      };
-      const variants = manifest.variants.map((variant, index) => ({
-        ...variant,
-        url: URL.createObjectURL(result.variants[index].image),
-      }));
-      const manifestUrl = URL.createObjectURL(
-        new Blob([JSON.stringify(manifest, null, 2)], {
-          type: 'application/json',
-        }),
-      );
-      urls.current.forEach((url) => URL.revokeObjectURL(url));
-      urls.current = [...variants.map(({ url }) => url), manifestUrl];
-      setPreview({
-        placement: result.placement,
-        suggestedPlacement: result.suggestedPlacement,
-        variants,
-        manifestUrl,
-      });
+      await action(controller.signal);
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(
@@ -94,15 +83,73 @@ export default function DerivativePreview({
     } finally {
       if (request.current === controller) {
         request.current = null;
-        if (!controller.signal.aborted) setWorking(false);
+        if (!controller.signal.aborted) setWorking('');
       }
     }
+  }
+
+  async function prepare(reencode: boolean) {
+    await run(
+      reencode ? 'Preparing JPEGs…' : 'Applying metadata…',
+      async (signal) => {
+        const packet = createExportMetadata(metadata);
+        const result = reencode
+          ? await prepareDraftDerivatives(source, placement, signal)
+          : prepared.current;
+        if (!result) return;
+        const { images, manifest } = await finalizeDerivativeExports(
+          result,
+          packet,
+          signal,
+        );
+        signal.throwIfAborted();
+        const variants = manifest.variants.map((variant, index) => ({
+          ...variant,
+          url: URL.createObjectURL(images[index]),
+        }));
+        const manifestUrl = URL.createObjectURL(
+          new Blob([JSON.stringify(manifest, null, 2)], {
+            type: 'application/json',
+          }),
+        );
+        urls.current.forEach((url) => URL.revokeObjectURL(url));
+        urls.current = [...variants.map(({ url }) => url), manifestUrl];
+        prepared.current = result;
+        setPreview({
+          placement: result.placement,
+          suggestedPlacement: result.suggestedPlacement,
+          variants,
+          manifestUrl,
+          metadataSignature,
+        });
+      },
+    );
+  }
+
+  async function loadSavedDetails() {
+    await run('Loading saved photo details…', async (signal) => {
+      const { captureDate: savedDate, ...fields } =
+        await loadDraftExportMetadata(photoId, signal);
+      signal.throwIfAborted();
+      setCaptureDate(savedDate);
+      setMetadata((current) => ({
+        ...fields,
+        creators: fields.creators || defaultExportMetadata.creators,
+        credit: fields.credit || defaultExportMetadata.credit,
+        title: current.title,
+        captureDate: current.captureDate ? savedDate : '',
+      }));
+    });
+  }
+
+  function editMetadata(name: keyof ExportMetadataFields, value: string) {
+    setMetadata((current) => ({ ...current, [name]: value }));
   }
 
   function cancel() {
     request.current?.abort();
     request.current = null;
-    setWorking(false);
+    setWorking('');
   }
 
   const largest = preview?.variants.at(-1);
@@ -116,7 +163,7 @@ export default function DerivativePreview({
           Watermark placement
           <select
             value={placement}
-            disabled={working || disabled}
+            disabled={!!working || disabled}
             onChange={(event) =>
               setPlacement(event.currentTarget.value as PlacementChoice)
             }
@@ -130,10 +177,10 @@ export default function DerivativePreview({
         <button
           type="button"
           className="secondary"
-          onClick={() => void prepare()}
+          onClick={() => void prepare(true)}
           disabled={
             disabled ||
-            working ||
+            !!working ||
             (preview !== undefined && nextPlacement === preview.placement)
           }
         >
@@ -145,7 +192,16 @@ export default function DerivativePreview({
           </button>
         )}
       </div>
-      {working && <p role="status">Preparing JPEGs…</p>}
+      <DerivativeMetadataFields
+        fields={metadata}
+        captureDate={captureDate}
+        disabled={disabled || !!working}
+        canApply={changedMetadata}
+        onChange={editMetadata}
+        onLoad={() => void loadSavedDetails()}
+        onApply={() => void prepare(false)}
+      />
+      {working && <p role="status">{working}</p>}
       {error && <p role="alert">{error}</p>}
       {preview && largest && (
         <div aria-live="polite">
@@ -160,19 +216,25 @@ export default function DerivativePreview({
             height={largest.height}
             alt="Photo with its baked-in watermark"
           />
-          <ul>
-            {preview.variants.map((variant) => (
-              <li key={variant.filename}>
-                <a href={variant.url} download={variant.filename}>
-                  Download {variant.width} × {variant.height} JPEG
-                </a>{' '}
-                <span>({Math.ceil(variant.bytes / 1024)} KB)</span>
-              </li>
-            ))}
-          </ul>
-          <a href={preview.manifestUrl} download="photo-derivatives.json">
-            Download processing manifest
-          </a>
+          {changedMetadata ? (
+            <p>Apply JPEG metadata to update the downloads.</p>
+          ) : (
+            <>
+              <ul>
+                {preview.variants.map((variant) => (
+                  <li key={variant.filename}>
+                    <a href={variant.url} download={variant.filename}>
+                      Download {variant.width} × {variant.height} JPEG
+                    </a>{' '}
+                    <span>({Math.ceil(variant.bytes / 1024)} KB)</span>
+                  </li>
+                ))}
+              </ul>
+              <a href={preview.manifestUrl} download="photo-derivatives.json">
+                Download processing manifest
+              </a>
+            </>
+          )}
         </div>
       )}
     </details>

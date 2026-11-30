@@ -172,6 +172,37 @@
   max-width: min(100%, 36rem);
   height: auto;
 }
+.derivative-metadata {
+  margin: 0.75rem 0;
+  max-width: 42rem;
+}
+.derivative-metadata fieldset {
+  margin: 0.7rem 0;
+  min-inline-size: 0;
+  padding: 0.6rem;
+  border: 1px solid var(--line);
+}
+.derivative-metadata-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.55rem;
+}
+.derivative-metadata-fields label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+}
+.derivative-metadata-fields :is(input, textarea) {
+  min-width: 0;
+  width: 100%;
+  padding: 0.35rem;
+  font: inherit;
+  align-self: start;
+}
+.derivative-capture-choice {
+  display: block;
+  margin: 0.6rem 0;
+}
 .large-preview {
   position: relative;
   display: grid;
