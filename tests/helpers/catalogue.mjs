@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { Miniflare } from 'miniflare';
 import ts from 'typescript';
 
-export async function createLocalCatalogue() {
+export async function createLocalCatalogue({ releaseArtifacts = false } = {}) {
   const tempRoot = await realpath(tmpdir());
   const persistence = await mkdtemp(join(tempRoot, 'photos-catalogue-test-'));
   const modules = {
@@ -60,6 +60,15 @@ export async function createLocalCatalogue() {
               id: 'disposable-catalogue',
               dev: { remote: false },
             },
+            ...(releaseArtifacts
+              ? {
+                  RELEASE_ARTIFACTS: {
+                    type: 'r2',
+                    name: 'disposable-release-artifacts',
+                    dev: { remote: false },
+                  },
+                }
+              : {}),
           },
         },
       },
@@ -75,6 +84,9 @@ export async function createLocalCatalogue() {
   try {
     return {
       db: await mf.getD1Database('DB'),
+      ...(releaseArtifacts
+        ? { artifacts: await mf.getR2Bucket('RELEASE_ARTIFACTS') }
+        : {}),
       fetch: (url) => mf.dispatchFetch(url),
       close,
     };

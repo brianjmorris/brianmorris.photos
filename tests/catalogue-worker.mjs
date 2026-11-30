@@ -1,12 +1,16 @@
 import { CatalogueRepository } from './repository.js';
 import { PlaceRepository } from './places.js';
 import { SourceMetadataRepository } from './sources.js';
+import { ReleaseRepository } from './releases.js';
 
 // Loaded only by the test harness; never bundled into the application.
 export default {
   async fetch(request, env) {
     const repository = new CatalogueRepository(env.DB);
-    if (new URL(request.url).pathname === '/metadata') {
+    const { pathname } = new URL(request.url);
+    if (pathname === '/active-release')
+      return Response.json(await new ReleaseRepository(env.DB).active());
+    if (pathname === '/metadata') {
       const places = new PlaceRepository(env.DB);
       const sources = new SourceMetadataRepository(env.DB);
       const place = await places.create({
