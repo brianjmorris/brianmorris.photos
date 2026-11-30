@@ -1146,6 +1146,7 @@ export default function PhotoReview(props: Props) {
                 <DerivativePreview
                   key={active.photoId}
                   photoId={active.photoId}
+                  revision={active.revision}
                   source={storedPreview}
                   disabled={busy}
                 />

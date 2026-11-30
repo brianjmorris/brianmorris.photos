@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { CatalogueRepository } from '../../src/catalogue/repository.ts';
+import {
+  publicationAssetKey,
+  publicationAssetPath,
+} from '../../src/catalogue/live-photos.ts';
+import {
+  createExportMetadata,
+  defaultExportMetadata,
+  embedExportMetadata,
+} from '../../src/photo-review/derivative-metadata.ts';
+
+// A synthetic 96×64 JPEG. The owner browser tests generate the actual watermark.
+const cleanJpeg = Buffer.from(
+  '/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCABAAGADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAME/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AiwE2MAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB//9k=',
+  'base64',
+);
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const withComment = (value) => {
+  const comment = Buffer.from(value);
+  return Buffer.concat([
+    cleanJpeg.subarray(0, 2),
+    Buffer.from([255, 254, 0, comment.length + 2]),
+    comment,
+    cleanJpeg.subarray(2),
+  ]);
+};
+
+export async function verifyPhotoPublication(
+  worker,
+  database,
+  bucket,
+  identity,
+  assertPrivate,
+) {
+  const origin = 'https://photos.example.test';
+  const catalogue = new CatalogueRepository(database);
+  const tag = await catalogue.createTag({
+    name: 'Synthetic publication',
+    aliases: ['Test alias'],
+    notes: 'Reviewed public notes',
+  });
+  const photo = await catalogue.createPhoto([tag.tagId]);
+  const id = photo.photoId;
+  const draft = await catalogue.savePhotoMetadataDraft(id, photo.revision, {
+    title: 'private-filename',
+    caption: 'private-draft-caption',
+    privateLocation: { point: { latitude: 43.2, longitude: -78.4 } },
+    capture: { precision: 'date', localDate: '2024-06-18' },
+  });
+  const path = '/api/owner/photos/' + id + '/publication';
+  const publicPath = '/photos/' + id;
+  const send = (target, options = {}) =>
+    worker.dispatchFetch(origin + target, {
+      ...options,
+      headers: { ...identity, Origin: origin, ...options.headers },
+    });
+  const publicGet = (target, options) =>
+    worker.dispatchFetch(origin + target, options);
+  const action = (body, headers) =>
+    send(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+  const getStatus = async () => (await send(path)).json();
+
+  assert.equal((await publicGet(path)).status, 401);
+  assert.equal(
+    (
+      await action(
+        { action: 'publish', version: 2 },
+        { Origin: 'https://other.example.test' },
+      )
+    ).status,
+    403,
+  );
+  const source = withComment('private-camera-comment');
+  const attachment = await send('/api/owner/photos/' + id + '/attachment', {
+    method: 'PUT',
+    body: source,
+    headers: {
+      'Content-Type': 'image/jpeg',
+      'Content-Length': String(source.length),
+      'X-Photo-SHA256': hash(source),
+    },
+  });
+  assert.equal(attachment.status, 200, await attachment.text());
+  const metadata = {
+    ...defaultExportMetadata,
+    copyrightNotice: '© Brian Morris',
+    title: 'Approved harbour',
+    caption: 'A publicly approved caption',
+    city: 'Toronto',
+    country: 'Canada',
+    captureDate: '2024-06-18',
+  };
+  const segment = createExportMetadata(metadata).segment;
+  const exported = Buffer.from(
+    await (
+      await embedExportMetadata(new Blob([cleanJpeg]), segment)
+    ).arrayBuffer(),
+  );
+  const variant = {
+    width: 96,
+    height: 64,
+    bytes: exported.length,
+    sha256: hash(exported),
+    encodedSha256: hash(cleanJpeg),
+  };
+  const stage = async (revision, overrides = {}) => {
+    const input = {
+      action: 'prepare',
+      requestId: randomUUID(),
+      baseVersion: (await getStatus()).baseVersion,
+      revision,
+      sourceSha256: hash(source),
+      metadata,
+      altText: 'A synthetic frame beside the harbour',
+      variants: [variant],
+      ...overrides,
+    };
+    const response = await action(input);
+    assert.equal(response.status, 200, await response.clone().text());
+    assertPrivate(response);
+    return { preview: await response.json(), input };
+  };
+  const put = (version, asset = variant, body = cleanJpeg) =>
+    send(`${path}/${version}/${asset.sha256}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body,
+    });
+  const seal = (version) => action({ action: 'finish', version });
+  const activate = (version) => action({ action: 'publish', version });
+
+  const contaminated = withComment('unapproved comment');
+  const { preview: rejected } = await stage(draft.revision, {
+    variants: [{ ...variant, encodedSha256: hash(contaminated) }],
+  });
+  const bad = await put(rejected.version, variant, contaminated);
+  assert.equal(bad.status, 400);
+  assert.match(await bad.text(), /private metadata/i);
+  assert.equal((await seal(rejected.version)).status, 409);
+
+  const { preview: candidate, input } = await stage(draft.revision);
+  const again = await action(input);
+  assert.equal((await again.json()).version, candidate.version);
+  const assetPath = publicationAssetPath(id, candidate.version, variant.sha256);
+  const previewPath = `${path}/${candidate.version}/${variant.sha256}`;
+  assert.equal((await activate(candidate.version)).status, 409);
+  assert.equal((await publicGet(publicPath)).status, 404);
+  assert.equal((await publicGet(assetPath)).status, 404);
+  assert.equal((await send(previewPath)).status, 404);
+  const uploaded = await put(candidate.version);
+  assert.equal(uploaded.status, 204, await uploaded.clone().text());
+  assert.equal((await put(candidate.version)).status, 204);
+  assert.equal((await seal(candidate.version)).status, 200);
+  assert.equal((await getStatus()).prepared.version, candidate.version);
+  const ownerImage = await send(previewPath);
+  assert.equal(ownerImage.status, 200);
+  assertPrivate(ownerImage);
+  assert.deepEqual(Buffer.from(await ownerImage.arrayBuffer()), exported);
+  assert.equal((await publicGet(previewPath)).status, 401);
+  assert.equal((await publicGet(assetPath)).status, 404);
+  await bucket.delete(
+    publicationAssetKey(id, candidate.version, variant.sha256),
+  );
+  assert.equal((await activate(candidate.version)).status, 409);
+  assert.equal((await put(candidate.version)).status, 204);
+  const activated = await activate(candidate.version);
+  assert.equal(activated.status, 200, await activated.clone().text());
+  assert.equal((await activated.json()).version, candidate.version);
+  assert.equal((await activate(candidate.version)).status, 200);
+  const active = await getStatus();
+  assert.equal(active.live.version, candidate.version);
+  const response = await publicGet(publicPath);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const html = await response.text();
+  for (const visible of [
+    'Approved harbour',
+    'A publicly approved caption',
+    'A synthetic frame beside the harbour',
+    'Synthetic publication',
+    'Toronto, Canada',
+  ])
+    assert(html.includes(visible), visible);
+  assert.doesNotMatch(
+    html,
+    /private-filename|private-draft-caption|43\.2|-78\.4|private-camera-comment/,
+  );
+  const image = await publicGet(assetPath);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('Content-Type'), 'image/jpeg');
+  assert.equal(image.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), exported);
+  const head = await publicGet(assetPath, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(Number(head.headers.get('Content-Length')), exported.length);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.equal(
+    (await catalogue.getPublishedPhotoMetadata(id)).title,
+    metadata.title,
+  );
+  const firstPublishedAt = (
+    await catalogue.listPublishedTagPhotos(tag.tagId, 1)
+  )[0].firstPublishedAt;
+
+  const { preview: next } = await stage(draft.revision);
+  assert.equal((await put(next.version)).status, 204);
+  assert.equal((await seal(next.version)).status, 200);
+  await catalogue.savePhotoMetadataDraft(id, draft.revision, {
+    title: 'A newer private draft',
+  });
+  assert.equal((await activate(next.version)).status, 409);
+  assert.equal((await publicGet(assetPath)).status, 200);
+  await catalogue.discardPhotoDraft(id, draft.revision + 1);
+  const dashboard = await send('/dashboard/publications');
+  assert.equal(dashboard.status, 200);
+  assert.match(await dashboard.text(), /Approved harbour/);
+  assertPrivate(dashboard);
+  const withdraw = {
+    action: 'withdraw',
+    baseVersion: active.baseVersion,
+    expected: active.live,
+    requestId: randomUUID(),
+  };
+  assert.equal((await action(withdraw)).status, 200);
+  assert.equal((await action(withdraw)).status, 200);
+  assert.equal((await publicGet(publicPath)).status, 404);
+  assert.equal((await publicGet(assetPath)).status, 404);
+  assert.equal((await getStatus()).live, null);
+  assert.equal(await catalogue.getPublishedPhotoMetadata(id), null);
+  assert.deepEqual(await catalogue.listPublishedTagPhotos(tag.tagId, 1), []);
+  assert(firstPublishedAt > 0);
+  assert(
+    await bucket.head(
+      publicationAssetKey(id, candidate.version, variant.sha256),
+    ),
+    'Retained for recovery',
+  );
+  assert.deepEqual(
+    (await database.prepare('PRAGMA foreign_key_check').all()).results,
+    [],
+  );
+}

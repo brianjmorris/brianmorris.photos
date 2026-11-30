@@ -1,0 +1,95 @@
+---
+import { env } from 'cloudflare:workers';
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import {
+  publicationAssetPath,
+  publicationHeaders,
+  readLivePhoto,
+} from '../../../catalogue/live-photos.ts';
+
+let live;
+try {
+  live =
+    env.CATALOGUE &&
+    env.DRAFT_PHOTOS &&
+    (await readLivePhoto(env.CATALOGUE, Astro.params.id!));
+} catch {
+  return new Response('Photo unavailable.', {
+    status: 503,
+    headers: publicationHeaders(),
+  });
+}
+if (!live)
+  return new Response('Photo not found.', {
+    status: 404,
+    headers: publicationHeaders(),
+  });
+for (const [name, value] of Object.entries(publicationHeaders()))
+  Astro.response.headers.set(name, value);
+const { snapshot: photo, version } = live;
+const {
+  title,
+  caption,
+  credit,
+  copyrightNotice,
+  place,
+  city,
+  region,
+  country,
+} = photo.metadata;
+const locations = [...new Set([place, city, region, country].filter(Boolean))];
+const largest = photo.variants.at(-1)!;
+const imagePath = ({ sha256 }: { sha256: string }) =>
+  publicationAssetPath(photo.photoId, version, sha256);
+const srcset = photo.variants
+  .map((asset) => `${imagePath(asset)} ${asset.width}w`)
+  .join(', ');
+---
+
+<BaseLayout
+  title={title || 'Photograph by Brian Morris'}
+  description={caption || 'Photography by Brian Morris.'}
+>
+  <a href="/">Brian Morris</a>
+  {title && <h1>{title}</h1>}
+  <figure>
+    <img
+      src={imagePath(largest)}
+      srcset={srcset}
+      sizes="(max-width: 51rem) calc(100vw - 3rem), 48rem"
+      width={largest.width}
+      height={largest.height}
+      alt={photo.altText || title || 'Photograph'}
+      fetchpriority="high"
+    />
+    {caption && <figcaption>{caption}</figcaption>}
+  </figure>
+  {locations.length > 0 && <p>{locations.join(', ')}</p>}
+  {credit && <p>{credit}</p>}
+  {copyrightNotice && <p>{copyrightNotice}</p>}
+  <ul aria-label="Tags">
+    {photo.tags.map(({ name }) => (
+      <li>{name}</li>
+    ))}
+  </ul>
+</BaseLayout>
+<style>
+  figure {
+    margin: 1.5rem 0;
+  }
+  img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+  figcaption {
+    margin-top: 0.75rem;
+  }
+  ul {
+    display: flex;
+    flex-wrap: wrap;
+    padding-left: 0;
+    gap: 1rem;
+    list-style: none;
+  }
+</style>

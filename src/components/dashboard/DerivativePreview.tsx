@@ -15,29 +15,33 @@ import {
   prepareDraftDerivatives,
 } from '../../photo-review/derivative-preview.ts';
 import DerivativeMetadataFields from './DerivativeMetadataFields.tsx';
+import PhotoPublicationControls from './PhotoPublicationControls.tsx';
+import type { PublicationVariant } from '../../catalogue/live-photos.ts';
 
 type PlacementChoice = DerivativeRequest['placement'];
 
 interface Preview {
   placement: PreparedDerivatives['placement'];
   suggestedPlacement: PreparedDerivatives['suggestedPlacement'];
-  variants: {
+  variants: (PublicationVariant & {
     url: string;
     filename: string;
     width: number;
     height: number;
     bytes: number;
-  }[];
+  })[];
   manifestUrl: string;
   metadataSignature: string;
 }
 
 export default function DerivativePreview({
   photoId,
+  revision,
   source,
   disabled,
 }: {
   photoId: string;
+  revision: number;
   source: string;
   disabled: boolean;
 }) {
@@ -155,6 +159,11 @@ export default function DerivativePreview({
   const largest = preview?.variants.at(-1);
   const nextPlacement =
     placement === 'auto' ? preview?.suggestedPlacement : placement;
+  const ready =
+    preview &&
+    prepared.current &&
+    !changedMetadata &&
+    nextPlacement === preview.placement;
   return (
     <details className="derivative-preview">
       <summary>Watermarked sizes</summary>
@@ -237,6 +246,29 @@ export default function DerivativePreview({
           )}
         </div>
       )}
+      <PhotoPublicationControls
+        photoId={photoId}
+        revision={revision}
+        disabled={disabled || !!working}
+        inputs={
+          ready
+            ? {
+                sourceSha256: prepared.current!.sourceSha256,
+                metadata,
+                variants: preview.variants.map(
+                  ({ width, height, bytes, sha256, encodedSha256 }) => ({
+                    width,
+                    height,
+                    bytes,
+                    sha256,
+                    encodedSha256,
+                  }),
+                ),
+                images: prepared.current!.variants.map(({ image }) => image),
+              }
+            : null
+        }
+      />
     </details>
   );
 }

@@ -203,6 +203,16 @@
   display: block;
   margin: 0.6rem 0;
 }
+.publication-alt {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+}
+.publication-alt input {
+  min-width: 0;
+  padding: 0.35rem;
+  font: inherit;
+}
 .large-preview {
   position: relative;
   display: grid;

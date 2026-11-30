@@ -1,7 +1,7 @@
 import { verifyDerivativeJpeg } from './derivative-jpeg.ts';
 import {
   derivativeRecipe,
-  fitDerivative,
+  derivativeGeometry,
   resolvedDerivativeRecipe,
   type DerivativeRequest,
   type DerivativeVariant,
@@ -29,17 +29,7 @@ globalThis.onmessage = async ({ data }: MessageEvent<DerivativeRequest>) => {
     const rotated = header.orientation >= 5;
     const width = rotated ? header.height : header.width;
     const height = rotated ? header.width : header.height;
-    const geometry = derivativeRecipe.variants
-      .map(({ longEdge, quality }) => ({
-        ...fitDerivative(width, height, longEdge),
-        quality,
-      }))
-      .filter(
-        (size, index, sizes) =>
-          Math.min(size.width, size.height) >= 16 &&
-          (size.width !== sizes[index - 1]?.width ||
-            size.height !== sizes[index - 1]?.height),
-      );
+    const geometry = derivativeGeometry(width, height);
     const largest = geometry.at(-1);
     if (!largest)
       throw new Error('This photo is too narrow to apply a legible watermark.');

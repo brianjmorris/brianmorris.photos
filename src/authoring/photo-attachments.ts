@@ -16,10 +16,13 @@ interface StoredJpeg {
 
 export interface DraftPhotoBucket {
   head(key: string): Promise<StoredJpeg | null>;
-  get(key: string): Promise<{ body: ReadableStream; size: number } | null>;
+  get(
+    key: string,
+    options?: { range: { offset: number; length: number } },
+  ): Promise<{ body: ReadableStream; size: number } | null>;
   put(
     key: string,
-    value: ReadableStream,
+    value: ReadableStream | ArrayBuffer,
     options: {
       onlyIf: { etagDoesNotMatch: string };
       sha256: string;

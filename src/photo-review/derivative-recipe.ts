@@ -54,6 +54,20 @@ export function fitDerivative(width: number, height: number, longEdge: number) {
   };
 }
 
+export function derivativeGeometry(width: number, height: number) {
+  return derivativeRecipe.variants
+    .map(({ longEdge, quality }) => ({
+      ...fitDerivative(width, height, longEdge),
+      quality,
+    }))
+    .filter(
+      (size, index, sizes) =>
+        Math.min(size.width, size.height) >= 16 &&
+        (size.width !== sizes[index - 1]?.width ||
+          size.height !== sizes[index - 1]?.height),
+    );
+}
+
 export interface DerivativeVariant {
   image: Blob;
   sha256: string;
