@@ -167,6 +167,17 @@
   font-size: 0.78rem;
 }
 
+.flow-place a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.flow-rights {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
 .flow-controls {
   display: flex;
   align-items: center;
@@ -185,6 +196,12 @@
 
 .flow-controls a:hover {
   background: #e6ebdf;
+}
+
+.flow-controls a[aria-disabled] {
+  color: var(--muted);
+  opacity: 0.42;
+  pointer-events: none;
 }
 
 .flow-counter {
@@ -206,6 +223,10 @@
   flex-wrap: wrap;
   gap: 0 0.9rem;
   margin: 0;
+}
+
+.flow-page [hidden] {
+  display: none;
 }
 
 .flow-tags a {

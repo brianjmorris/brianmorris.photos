@@ -1,0 +1,29 @@
+---
+import PublishedFlow from '../components/PublishedFlow.astro';
+import { MAX_FILTER_TAGS } from '../discovery/contracts.ts';
+import { browseId } from '../discovery/published.ts';
+import { browseFailure, publicFlowPage } from '../flow/public-page.ts';
+import { scopePath } from '../flow/view.ts';
+
+const raw = Astro.url.searchParams.get('tags');
+if (raw === null) return Astro.redirect('/', 302);
+const tags = raw.split(',');
+if (tags.length > MAX_FILTER_TAGS || tags.some((id) => !browseId(id)))
+  return browseFailure(404);
+const ids = [...new Set(tags)].sort();
+const scope =
+  ids.length === 1
+    ? ({ kind: 'tag', id: ids[0] } as const)
+    : ({ kind: 'tags', ids } as const);
+if (ids.length === 1 || raw !== ids.join(',')) {
+  const query = new URLSearchParams(Astro.url.search);
+  if (scope.kind === 'tag') query.delete('tags');
+  else query.set('tags', ids.join(','));
+  const path = scope.kind === 'tag' ? scopePath(scope) : '/explore';
+  return Astro.redirect(path + (query.size ? '?' + query : ''), 308);
+}
+const page = await publicFlowPage(Astro, scope);
+if (page instanceof Response) return page;
+---
+
+<PublishedFlow {page} />

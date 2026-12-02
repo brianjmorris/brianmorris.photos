@@ -7,6 +7,7 @@ export const PUBLIC_SORT = 'first-published-desc';
 
 // View anchors are navigation/filter inputs, not editorial collections.
 export type PhotoViewReference =
+  | { kind: 'all'; id: 'all' }
   | { kind: 'tag'; id: string }
   | { kind: 'group'; id: string }
   | { kind: 'place'; id: string };
@@ -62,6 +63,17 @@ export type DiscoveryRequest = PhotoQuery & {
     | { anchorPhotoId: string; cursor?: never }
   );
 
+export type WindowResult =
+  | { status: 'refresh_required'; version: number }
+  | { status: 'not_found'; version: number }
+  | {
+      status: 'ready';
+      version: number;
+      items: PublicPhotoPreview[];
+      hasNewer: boolean;
+      hasOlder: boolean;
+    };
+
 export type DiscoveryError =
   | { code: 'invalid_request' | 'invalid_cursor' | 'not_found' }
   | { code: 'refresh_required'; currentVersion: number };
@@ -97,15 +109,5 @@ export interface PublicDiscoverySource {
   // the remaining older slots. Missing anchors/collections return not_found.
   // Probe boundaries with limit+1 or indexed existence checks, never per-photo
   // requests or catalogue counts. Choose selective indexes for skewed filters.
-  readWindow(request: WindowRequest): Promise<
-    | { status: 'refresh_required'; version: number }
-    | { status: 'not_found'; version: number }
-    | {
-        status: 'ready';
-        version: number;
-        items: PublicPhotoPreview[];
-        hasNewer: boolean;
-        hasOlder: boolean;
-      }
-  >;
+  readWindow(request: WindowRequest): Promise<WindowResult>;
 }

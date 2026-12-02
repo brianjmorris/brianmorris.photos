@@ -1,182 +1,21 @@
 ---
+import FlowPage from '../../components/FlowPage.astro';
 import { sampleView } from '../../flow/fixtures.ts';
-import {
-  filmWindow,
-  flowHref,
-  photoSources,
-  stepIndex,
-} from '../../flow/view.ts';
-import '../../flow/viewer.css';
 
 const { tag, photos, index } = sampleView(
   Astro.url.searchParams.get('tag'),
   Astro.url.searchParams.get('photo'),
 );
-const photo = photos[index];
-const hero = photoSources(photo);
-const full = photo.images.at(-1)!;
-const { start, end } = filmWindow(photos.length, index);
 Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
 ---
 
-<!doctype html>
-<html lang="en" class="flow-page">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="robots" content="noindex, nofollow" />
-    <meta
-      name="description"
-      content="A preview of the Flow photography viewer using sample photographs."
-    />
-    <title>{tag.name} · Brian Morris Photography</title>
-  </head>
-  <body>
-    <a class="flow-skip" href="#photograph">
-      Skip to photograph
-    </a>
-    <header class="flow-header">
-      <a class="flow-wordmark" href="/flow">
-        Brian Morris
-        <span>Photography</span>
-      </a>
-      <a class="flow-preview-label" href="#sample-source">
-        Sample photographs
-      </a>
-    </header>
-    <main
-      class="flow-main"
-      id="photograph"
-      data-flow={JSON.stringify({ tag: tag.id, photos, index })}
-    >
-      <figure class="flow-figure" aria-label="Photograph viewer">
-        <a
-          class="flow-hero"
-          data-hero
-          href={full.src}
-          aria-label="Enlarge photograph"
-          draggable="false"
-        >
-          <img
-            {...hero}
-            alt={photo.alt}
-            loading="eager"
-            fetchpriority="high"
-            decoding="async"
-            draggable="false"
-          />
-          <span class="flow-enlarge" aria-hidden="true">
-            ⤢
-          </span>
-        </a>
-        <figcaption class="flow-caption">
-          <div>
-            <h1 data-title>{photo.title}</h1>
-            <p class="flow-description" data-caption>
-              {photo.caption}
-            </p>
-            <p class="flow-place" data-place>
-              {photo.place}
-            </p>
-            <ul class="flow-tags" aria-label="Photograph tags" data-tags>
-              {photo.tags.map(({ id, name }) => (
-                <li>
-                  <a
-                    href={flowHref(id, photo.id)}
-                    aria-current={id === tag.id ? 'true' : undefined}
-                  >
-                    {name}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <nav class="flow-controls" aria-label="Photograph navigation">
-            <a
-              data-step="-1"
-              href={flowHref(
-                tag.id,
-                photos[stepIndex(photos.length, index, -1)].id,
-              )}
-              aria-label="Previous photograph"
-            >
-              <span aria-hidden="true">←</span>
-            </a>
-            <span class="flow-counter" data-counter>
-              {index + 1} / {photos.length}
-            </span>
-            <a
-              data-step="1"
-              href={flowHref(
-                tag.id,
-                photos[stepIndex(photos.length, index, 1)].id,
-              )}
-              aria-label="Next photograph"
-            >
-              <span aria-hidden="true">→</span>
-            </a>
-          </nav>
-        </figcaption>
-      </figure>
-      <p class="flow-status" role="status" data-status></p>
-      <button class="flow-retry" type="button" data-retry hidden>
-        Retry photograph
-      </button>
-      <nav aria-label={`${tag.name} thumbnails`}>
-        <ul class="flow-film" data-film>
-          {photos.slice(start, end).map((item) => (
-            <li>
-              <a
-                href={flowHref(tag.id, item.id)}
-                data-photo={item.id}
-                aria-label={item.title}
-                aria-current={item.id === photo.id ? 'true' : undefined}
-              >
-                <img
-                  {...item.thumbnail}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <section class="flow-notes" aria-labelledby="collection-name">
-        <h2 id="collection-name">{tag.name}</h2>
-        <p>{tag.notes}</p>
-      </section>
-      <footer class="flow-footer" id="sample-source">
-        <a href="/">Brian Morris Photography</a>
-        <a data-source href={photo.source}>
-          Sample photo on Unsplash ↗
-        </a>
-      </footer>
-
-      <dialog
-        class="flow-dialog"
-        aria-labelledby="enlarged-photo-title"
-        data-dialog
-      >
-        <form method="dialog">
-          <button
-            type="submit"
-            aria-label="Close enlarged photograph"
-            autofocus
-          >
-            ×
-          </button>
-        </form>
-        <div class="flow-dialog-image" data-dialog-image></div>
-        <p id="enlarged-photo-title" data-dialog-title></p>
-      </dialog>
-    </main>
-    <script>
-      import { initializeFlow } from '../../flow/viewer.ts';
-
-      const viewer = document.querySelector<HTMLElement>('[data-flow]');
-      if (viewer) initializeFlow(viewer);
-    </script>
-  </body>
-</html>
+<FlowPage
+  name={tag.name}
+  notes={tag.notes}
+  state={{
+    scope: { kind: 'sample', id: tag.id },
+    photos,
+    index,
+    boundaries: { previous: null, next: null },
+  }}
+/>

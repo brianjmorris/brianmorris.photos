@@ -1,0 +1,51 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { scopePath } from '../flow/view.ts';
+import FlowPage from './FlowPage.astro';
+
+type PublicPage = Exclude<
+  Awaited<ReturnType<typeof import('../flow/public-page.ts').publicFlowPage>>,
+  Response
+>;
+interface Props {
+  page: PublicPage;
+}
+const { page } = Astro.props;
+const { state, name, notes, canonical, links } = page;
+---
+
+{state.photos.length ? (
+  <FlowPage {state} {name} {notes} {canonical} />
+) : (
+  <BaseLayout
+    title={
+      state.scope.kind === 'all'
+        ? 'Brian Morris · Photography'
+        : name + ' · Brian Morris Photography'
+    }
+    description="Photography by Brian Morris."
+  >
+    <link slot="head" rel="canonical" href={canonical} />
+    <h1>{state.scope.kind === 'all' ? 'Brian Morris' : name}</h1>
+    <p>
+      {state.scope.kind === 'all'
+        ? 'Photography. A new collection is taking shape.'
+        : 'No published photographs match this collection.'}
+    </p>
+    {links.length > 0 && (
+      <ul>
+        {links.map(({ id, name }) => (
+          <li>
+            <a href={scopePath({ kind: 'tag', id })}>{name}</a>
+          </li>
+        ))}
+      </ul>
+    )}
+    {notes && <p>{notes}</p>}
+    {state.scope.kind !== 'all' && (
+      <p>
+        <a href="/">All photographs</a>
+      </p>
+    )}
+  </BaseLayout>
+)}

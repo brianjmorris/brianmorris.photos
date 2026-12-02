@@ -151,6 +151,7 @@ export async function verifyPhotoPublication(
   const previewPath = `${path}/${candidate.version}/${variant.sha256}`;
   assert.equal((await activate(candidate.version)).status, 409);
   assert.equal((await publicGet(publicPath)).status, 404);
+  assert.equal((await publicGet('/tags/' + tag.tagId)).status, 404);
   assert.equal((await publicGet(assetPath)).status, 404);
   assert.equal((await send(previewPath)).status, 404);
   const uploaded = await put(candidate.version);
@@ -179,6 +180,12 @@ export async function verifyPhotoPublication(
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
   const html = await response.text();
+  assert(
+    html.includes(
+      `rel="canonical" href="https://brianmorris.photos${publicPath}"`,
+    ),
+  );
+  assert.match(html, /loading="eager" fetchpriority="high"/);
   for (const visible of [
     'Approved harbour',
     'A publicly approved caption',
@@ -191,6 +198,39 @@ export async function verifyPhotoPublication(
     html,
     /private-filename|private-draft-caption|43\.2|-78\.4|private-camera-comment/,
   );
+  const tagPath = '/tags/' + tag.tagId;
+  const tagView = await publicGet(tagPath);
+  assert.equal(tagView.status, 200);
+  assert.equal(
+    tagView.headers.get('X-Catalogue-Version'),
+    String(candidate.version),
+  );
+  const tagHtml = await tagView.text();
+  assert.match(tagHtml, /Reviewed public notes/);
+  assert.match(tagHtml, /Approved harbour/);
+  const etag = tagView.headers.get('ETag');
+  assert(etag);
+  assert.equal(
+    (await publicGet(tagPath, { headers: { 'If-None-Match': etag } })).status,
+    304,
+  );
+  const [toronto, canada] = (
+    await database
+      .prepare('SELECT id FROM catalogue_browse_places ORDER BY name DESC')
+      .all()
+  ).results;
+  const torontoPath = '/places/' + toronto.id;
+  const placeView = await publicGet(torontoPath + '?photo=' + id);
+  assert.equal(placeView.status, 200);
+  assert.match(
+    await placeView.text(),
+    /<h2 id="collection-name">Toronto, Canada<\/h2>/,
+  );
+  assert.equal((await publicGet('/places/' + canada.id)).status, 200);
+  assert.match(await (await publicGet('/')).text(), /Approved harbour/);
+  assert.deepEqual(await (await publicGet('/api/public/version')).json(), {
+    version: candidate.version,
+  });
   const image = await publicGet(assetPath);
   assert.equal(image.status, 200);
   assert.equal(image.headers.get('Content-Type'), 'image/jpeg');
@@ -231,6 +271,20 @@ export async function verifyPhotoPublication(
   assert.equal((await action(withdraw)).status, 200);
   assert.equal((await publicGet(publicPath)).status, 404);
   assert.equal((await publicGet(assetPath)).status, 404);
+  assert.equal((await publicGet(torontoPath)).status, 404);
+  assert.equal((await publicGet(tagPath + '?photo=' + id)).status, 404);
+  const afterTag = await publicGet(tagPath, {
+    headers: { 'If-None-Match': etag },
+  });
+  assert.equal(afterTag.status, 200);
+  assert.match(
+    await afterTag.text(),
+    /No published photographs match this collection/,
+  );
+  assert.match(
+    await (await publicGet('/')).text(),
+    /A new collection is taking shape/,
+  );
   assert.equal((await getStatus()).live, null);
   assert.equal(await catalogue.getPublishedPhotoMetadata(id), null);
   assert.deepEqual(await catalogue.listPublishedTagPhotos(tag.tagId, 1), []);

@@ -14,6 +14,7 @@ import {
   type PublicDiscoverySource,
   type PublicPhotoPreview,
   type WindowRequest,
+  type WindowResult,
 } from './contracts.ts';
 
 class RequestError extends Error {
@@ -37,7 +38,11 @@ function version(value: unknown): asserts value is number {
 }
 
 function reference(value: PhotoViewReference): PhotoViewReference {
-  check(value && ['tag', 'group', 'place'].includes(value.kind));
+  check(value && ['all', 'tag', 'group', 'place'].includes(value.kind));
+  if (value.kind === 'all') {
+    check(value.id === 'all');
+    return { kind: 'all', id: 'all' };
+  }
   id(value.id);
   return { kind: value.kind, id: value.id };
 }
@@ -147,14 +152,24 @@ function compare(a: PhotoPosition, b: PhotoPosition): number {
   );
 }
 
-export async function readPublicCollection(
-  source: PublicDiscoverySource,
-  input: DiscoveryRequest,
-): Promise<DiscoveryResponse> {
-  let request: WindowRequest;
+type WindowInput = PhotoQuery & {
+  version?: number;
+  limit?: number;
+  cursor?: string;
+  anchorPhotoId?: string;
+};
+export type PreparedWindow = Omit<WindowRequest, 'version'> & {
+  version?: number;
+};
+
+export function prepareDiscoveryWindow(
+  input: WindowInput,
+):
+  { ok: true; request: PreparedWindow } | { ok: false; error: DiscoveryError } {
   try {
     const query = normalizeCollectionQuery(input);
-    version(input.version);
+    let expectedVersion = input.version;
+    if (expectedVersion !== undefined) version(expectedVersion);
     const limit = input.limit === undefined ? DEFAULT_PAGE_SIZE : input.limit;
     check(Number.isInteger(limit) && limit >= 1 && limit <= MAX_PAGE_SIZE);
     check(!(input.cursor !== undefined && input.anchorPhotoId !== undefined));
@@ -165,29 +180,37 @@ export async function readPublicCollection(
     } else if (input.cursor !== undefined) {
       const cursor = decodeCursor(input.cursor, query);
       // A caller cannot relabel an old cursor with a new request version.
-      if (cursor.version !== input.version)
+      if (expectedVersion !== undefined && cursor.version !== expectedVersion)
         throw new RequestError('invalid_cursor');
+      expectedVersion = cursor.version;
       seek = {
         kind: 'keyset',
         direction: cursor.direction,
         position: cursor.position,
       };
     }
-    request = { version: input.version, query, limit, seek };
+    return {
+      ok: true,
+      request: { version: expectedVersion, query, limit, seek },
+    };
   } catch (error) {
     if (error instanceof RequestError)
       return { ok: false, error: { code: error.code } };
     throw error;
   }
+}
 
-  const window = await source.readWindow(request);
+export function completeDiscoveryWindow(
+  request: PreparedWindow,
+  window: WindowResult,
+): DiscoveryResponse {
   version(window.version);
   const fail = (error: DiscoveryError): DiscoveryResponse => ({
     ok: false,
     error,
   });
   if (
-    window.version !== request.version ||
+    (request.version !== undefined && window.version !== request.version) ||
     window.status === 'refresh_required'
   ) {
     return fail({ code: 'refresh_required', currentVersion: window.version });
@@ -239,4 +262,16 @@ export async function readPublicCollection(
       window.hasOlder && items.length ? cursor('older', items.at(-1)!) : null,
     anchorPhotoId: request.seek.kind === 'anchor' ? request.seek.photoId : null,
   };
+}
+
+export async function readPublicCollection(
+  source: PublicDiscoverySource,
+  input: DiscoveryRequest,
+): Promise<DiscoveryResponse> {
+  if (!input || !Number.isSafeInteger(input.version) || input.version < 1)
+    return { ok: false, error: { code: 'invalid_request' } };
+  const prepared = prepareDiscoveryWindow(input);
+  if (!prepared.ok) return prepared;
+  const request = { ...prepared.request, version: input.version };
+  return completeDiscoveryWindow(request, await source.readWindow(request));
 }

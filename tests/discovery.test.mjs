@@ -5,7 +5,12 @@ import { describe, it } from 'node:test';
 import {
   readPublicCollection,
   normalizeCollectionQuery,
+  prepareDiscoveryWindow,
 } from '../src/discovery/reader.ts';
+import {
+  browseWindowSql,
+  readPublishedBrowse,
+} from '../src/discovery/published.ts';
 import { CatalogueRepository } from '../src/catalogue/repository.ts';
 import { CollectionRepository } from '../src/catalogue/collections.ts';
 import { photoQueryForTags } from '../src/discovery/selection.ts';
@@ -14,6 +19,8 @@ import {
   createLocalCatalogue,
 } from './helpers/catalogue.mjs';
 import { discoverySource, seedDiscovery } from './helpers/discovery.mjs';
+import { seedCatalogue } from './helpers/catalogue-fixtures.mjs';
+import { attachBrowseFixtures } from './helpers/published-browse.mjs';
 
 const request = (overrides = {}) => ({
   version: 1,
@@ -38,6 +45,182 @@ const ready = (items, extra = {}) => ({
   hasNewer: false,
   hasOlder: true,
   ...extra,
+});
+
+it('backfills and seeks the live browse projection with indexed, release-bound windows', async (context) => {
+  const local = await createLocalCatalogue();
+  try {
+    const { db } = local;
+    await applyLocalMigrations(db, '0013_photo_publication.sql');
+    const fixture = await seedCatalogue(db, 1000, { dense: true });
+    const [legacy, ...active] = fixture.expected;
+    await attachBrowseFixtures(db, active);
+    await applyLocalMigrations(db);
+    const scoped = { kind: 'tag', id: fixture.tags[0].id };
+    const old = await readPublishedBrowse(db, scoped);
+    const expected = (photos) => photos.map(({ id }) => id);
+    assert(old.ok);
+    assert.deepEqual(expected(old.photos), expected(active.slice(0, 7)));
+    assert.equal(old.previousCursor, null);
+    assert(old.nextCursor);
+    assert(!JSON.stringify(old).includes('do-not-project'));
+    assert.equal(old.photos[0].places[0].name, 'Saint-Pierre');
+    assert.match(
+      old.photos[0].thumbnail.src,
+      new RegExp('^/photos/' + active[0].id + '/image/2/'),
+    );
+    const next = await readPublishedBrowse(db, scoped, {
+      cursor: old.nextCursor,
+    });
+    assert.deepEqual(expected(next.photos), expected(active.slice(7, 14)));
+    const previous = await readPublishedBrowse(db, scoped, {
+      cursor: next.previousCursor,
+    });
+    assert.deepEqual(expected(previous.photos), expected(old.photos));
+    assert.equal(previous.opensNewerEdge, true);
+    const anchorPhotoId = active[55].id;
+    const anchored = await readPublishedBrowse(db, scoped, { anchorPhotoId });
+    assert.deepEqual(expected(anchored.photos), expected(active.slice(52, 59)));
+    assert.deepEqual(
+      await readPublishedBrowse(db, scoped, { anchorPhotoId: legacy.id }),
+      error('not_found'),
+    );
+
+    const locations = (
+      await db
+        .prepare(
+          'SELECT id,parents FROM catalogue_browse_places WHERE name=? ORDER BY parents',
+        )
+        .bind('Saint-Pierre')
+        .all()
+    ).results;
+    assert.equal(locations.length, 2);
+    assert.notEqual(locations[0].id, locations[1].id);
+    const place = { kind: 'place', id: locations[1].id };
+    const city = await readPublishedBrowse(db, place);
+    assert.equal(city.view.name, 'Saint-Pierre, West, Canada');
+    const places = active.filter((_, index) => index % 101 === 0);
+    assert.deepEqual(expected(city.photos), expected(places.slice(0, 7)));
+    const ids = [fixture.tags[0].id, fixture.tags[3].id];
+    const combination = { kind: 'tags', ids };
+    const intersection = await readPublishedBrowse(db, combination);
+    const matches = active.filter(({ tagIds }) =>
+      ids.every((id) => tagIds.includes(id)),
+    );
+    assert.deepEqual(
+      expected(intersection.photos),
+      expected(matches.slice(0, 7)),
+    );
+    const save = new CollectionRepository(db);
+    const editorial = await save.createDraft({
+      tagIds: ids,
+      name: 'Published selection',
+      notes: 'Approved collection notes',
+      featuredOrder: null,
+      coverPhotoId: null,
+    });
+    await db
+      .prepare('INSERT INTO published_collections VALUES (?,?)')
+      .bind(editorial.collectionId, editorial.revision)
+      .run();
+    const recognized = await readPublishedBrowse(db, combination);
+    assert.equal(recognized.view.name, 'Published selection');
+    assert.equal(recognized.view.notes, 'Approved collection notes');
+    assert.deepEqual(recognized.items, intersection.items);
+    assert.equal(recognized.nextCursor, intersection.nextCursor);
+    assert.deepEqual(
+      await readPublishedBrowse(db, place, { cursor: old.nextCursor }),
+      error('invalid_cursor'),
+    );
+
+    const measurements = [];
+    for (const input of [
+      { collection: scoped },
+      { collection: scoped, anchorPhotoId },
+      { collection: scoped, cursor: old.nextCursor },
+      { collection: scoped, cursor: next.previousCursor },
+      { collection: place },
+      photoQueryForTags(ids),
+    ]) {
+      const { request } = prepareDiscoveryWindow({ ...input, limit: 7 });
+      const { sql, bindings } = browseWindowSql(request);
+      const plan = (
+        await db
+          .prepare('EXPLAIN QUERY PLAN ' + sql)
+          .bind(...bindings)
+          .all()
+      ).results
+        .map(({ detail }) => detail)
+        .join('\n');
+      assert.match(plan, /USING (?:COVERING )?INDEX catalogue_browse_by_order/);
+      assert.doesNotMatch(
+        plan,
+        /SCAN (?:m|catalogue_browse_members|published_photos)\b/,
+      );
+      const execution = await db
+        .prepare(sql)
+        .bind(...bindings)
+        .all();
+      assert(execution.results.length <= 9);
+      measurements.push(execution.meta.rows_read);
+    }
+    // The intersection intentionally picks photos with up to 64 published
+    // tags. Hydration includes those approved chip records for the filmstrip.
+    assert(
+      Math.max(...measurements.slice(0, -1)) < 300,
+      JSON.stringify(measurements),
+    );
+    assert(measurements.at(-1) < 750, JSON.stringify(measurements));
+    context.diagnostic(
+      'Production browse SQL rows read per seven-photo window: ' +
+        measurements.join(', '),
+    );
+
+    await db.batch([
+      db.prepare(`INSERT INTO catalogue_releases
+        (version,request_id,base_version,projection_sha256,steps_json,artifacts_json,created_at,sealed_at)
+        VALUES(10001,'browse-test-withdraw',1,printf('%064d',0),'[]','[]',0,0)`),
+      db
+        .prepare('DELETE FROM catalogue_live_photos WHERE photo_id=?')
+        .bind(active[0].id),
+      db
+        .prepare(
+          `INSERT INTO catalogue_photo_release_jobs VALUES (
+        10001,?,'publish',printf('%064d',0),
+        (SELECT json_set(j.plan_json,'$.snapshot.metadata.city','New place')
+         FROM catalogue_photo_release_jobs j JOIN catalogue_live_photos l ON l.version=j.version WHERE l.photo_id=?)
+      )`,
+        )
+        .bind(active[1].id, active[1].id),
+      db
+        .prepare(
+          'UPDATE catalogue_live_photos SET version=10001 WHERE photo_id=?',
+        )
+        .bind(active[1].id),
+      db.prepare('INSERT INTO catalogue_release_activations VALUES(10001,1)'),
+      db.prepare(
+        'UPDATE catalogue_active_release SET version=10001 WHERE singleton=1',
+      ),
+    ]);
+    assert.deepEqual(
+      await readPublishedBrowse(db, scoped, { cursor: old.nextCursor }),
+      error('refresh_required', 10001),
+    );
+    assert.deepEqual(
+      await readPublishedBrowse(db, scoped, { anchorPhotoId: active[0].id }),
+      error('not_found'),
+    );
+    const refreshed = await readPublishedBrowse(db, scoped);
+    assert.equal(refreshed.photos[0].id, active[1].id);
+    assert.equal(refreshed.photos[0].places[0].name, 'New place');
+    assert.match(refreshed.photos[0].thumbnail.src, /\/image\/10001\//);
+    assert.deepEqual(
+      (await db.prepare('PRAGMA foreign_key_check').all()).results,
+      [],
+    );
+  } finally {
+    await local.close();
+  }
 });
 
 describe('portable public discovery contracts', () => {

@@ -1,16 +1,15 @@
 import {
   filmWindow,
-  flowHref,
+  flowStep,
+  flowStepHref,
+  isSelectedTag,
+  photoFromUrl,
+  photoHref,
   photoSources,
-  stepIndex,
+  tagScope,
   type FlowPhoto,
+  type FlowState,
 } from './view.ts';
-
-interface ViewData {
-  tag: string;
-  index: number;
-  photos: FlowPhoto[];
-}
 
 function modifiedClick(event: MouseEvent) {
   return (
@@ -45,13 +44,15 @@ function releaseImage(image: HTMLImageElement) {
 }
 
 export function initializeFlow(viewer: HTMLElement) {
-  const { tag, photos, index } = JSON.parse(viewer.dataset.flow!) as ViewData;
+  const state = JSON.parse(viewer.dataset.flow!) as FlowState;
+  const { scope, photos, index, version } = state;
   const hero = viewer.querySelector<HTMLAnchorElement>('[data-hero]')!;
   const title = viewer.querySelector<HTMLElement>('[data-title]')!;
   const caption = viewer.querySelector<HTMLElement>('[data-caption]')!;
   const place = viewer.querySelector<HTMLElement>('[data-place]')!;
   const tags = viewer.querySelector<HTMLUListElement>('[data-tags]')!;
-  const source = viewer.querySelector<HTMLAnchorElement>('[data-source]')!;
+  const source = viewer.querySelector<HTMLAnchorElement>('[data-source]');
+  const rights = viewer.querySelector<HTMLElement>('[data-rights]');
   const film = viewer.querySelector<HTMLUListElement>('[data-film]')!;
   const counter = viewer.querySelector<HTMLElement>('[data-counter]')!;
   const status = viewer.querySelector<HTMLElement>('[data-status]')!;
@@ -71,6 +72,22 @@ export function initializeFlow(viewer: HTMLElement) {
   let prefetch: { index: number; image: HTMLImageElement } | undefined;
   let prefetchTimer: number | undefined;
   let filmStart = filmWindow(photos.length, index).start;
+  let checkingVersion: Promise<boolean> | undefined;
+
+  function releaseChanged(): Promise<boolean> {
+    if (!version) return Promise.resolve(false);
+    checkingVersion ??= fetch('/api/public/version', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) return false;
+        const current = (await response.json()) as { version: number };
+        return current.version !== version;
+      })
+      .catch(() => false)
+      .finally(() => {
+        checkingVersion = undefined;
+      });
+    return checkingVersion;
+  }
 
   function canPrefetch() {
     const connection = (
@@ -92,7 +109,9 @@ export function initializeFlow(viewer: HTMLElement) {
     if (photos.length < 2) return;
     prefetchTimer = window.setTimeout(() => {
       if (pending || displayed !== requested || !canPrefetch()) return;
-      const neighbor = stepIndex(photos.length, displayed, direction);
+      const step = flowStep(state, displayed, direction);
+      if (!step || !('index' in step)) return;
+      const neighbor = step.index;
       if (prefetch?.index === neighbor) return;
       if (prefetch) releaseImage(prefetch.image);
       const image = loadImage(photos[neighbor], 'low');
@@ -109,12 +128,14 @@ export function initializeFlow(viewer: HTMLElement) {
 
   function updateSteps() {
     for (const link of steps) {
-      const next = stepIndex(
-        photos.length,
-        requested,
-        Number(link.dataset.step),
-      );
-      link.href = flowHref(tag, photos[next].id);
+      const href = flowStepHref(state, requested, Number(link.dataset.step));
+      if (href) {
+        link.href = href;
+        link.removeAttribute('aria-disabled');
+      } else {
+        link.removeAttribute('href');
+        link.setAttribute('aria-disabled', 'true');
+      }
     }
   }
 
@@ -134,7 +155,7 @@ export function initializeFlow(viewer: HTMLElement) {
         if (reused) return reused.parentElement!;
         const row = document.createElement('li');
         const link = document.createElement('a');
-        link.href = flowHref(tag, item.id);
+        link.href = photoHref(scope, item.id);
         link.dataset.photo = item.id;
         link.setAttribute('aria-label', item.title);
         const thumb = new Image(item.thumbnail.width, item.thumbnail.height);
@@ -175,20 +196,47 @@ export function initializeFlow(viewer: HTMLElement) {
     hero.href = photo.images.at(-1)!.src;
     title.textContent = photo.title;
     caption.textContent = photo.caption;
-    place.textContent = photo.place;
-    source.href = photo.source;
+    caption.hidden = !photo.caption;
+    place.hidden = !photo.place;
+    if (scope.kind === 'sample') {
+      place.textContent = photo.place;
+      if (source && photo.source) source.href = photo.source;
+    } else {
+      place.replaceChildren();
+      photo.places?.forEach(({ id, name }, index) => {
+        if (index) place.append(', ');
+        const link = document.createElement('a');
+        link.href = photoHref({ kind: 'place', id }, photo.id);
+        link.textContent = name;
+        place.append(link);
+      });
+      rights!.textContent = [photo.credit, photo.copyright]
+        .filter(Boolean)
+        .join(' · ');
+    }
     counter.textContent = `${displayed + 1} / ${photos.length}`;
+    tags.hidden = !photo.tags.length;
     tags.replaceChildren(
       ...photo.tags.map(({ id, name }) => {
         const item = document.createElement('li');
         const link = document.createElement('a');
-        link.href = flowHref(id, photo.id);
+        link.href = photoHref(tagScope(scope, id), photo.id);
         link.textContent = name;
-        if (id === tag) link.setAttribute('aria-current', 'true');
+        if (isSelectedTag(scope, id)) link.setAttribute('aria-current', 'true');
         item.append(link);
         return item;
       }),
     );
+    if (scope.kind === 'all') {
+      document.title = photo.title + ' · Brian Morris Photography';
+      const canonical =
+        document.querySelector<HTMLLinkElement>('[rel="canonical"]');
+      if (canonical)
+        canonical.href = new URL(
+          photoHref(scope, photo.id),
+          canonical.href,
+        ).href;
+    }
     updateFilm(photo);
   }
 
@@ -209,6 +257,8 @@ export function initializeFlow(viewer: HTMLElement) {
     if (target === displayed && hero.querySelector('img')!.naturalWidth) {
       status.textContent = '';
       schedulePrefetch(direction);
+      if (!recordHistory && (await releaseChanged()) && requested === target)
+        location.reload();
       return;
     }
 
@@ -220,30 +270,44 @@ export function initializeFlow(viewer: HTMLElement) {
     if (prefetch && prefetch.image !== image) releaseImage(prefetch.image);
     prefetch = undefined;
     pending = image;
-    try {
-      await image.decode();
-    } catch {
-      if (pending !== image) return;
-      pending = undefined;
+    const url = photoHref(scope, photo.id);
+    const [ready, stale] = await Promise.all([
+      image.decode().then(
+        () => true,
+        () => false,
+      ),
+      releaseChanged(),
+    ]);
+    if (pending !== image) return;
+    if (stale) {
+      // Rebuild the current window around the photograph already on screen.
+      // On back/forward the address bar already contains the restored anchor.
+      if (addHistory) location.replace(photoHref(scope, photos[displayed].id));
+      else location.reload();
+      return;
+    }
+    pending = undefined;
+    if (!ready) {
       status.textContent = `Could not load ${photo.title}.`;
       retry.hidden = false;
       return;
     }
-    if (pending !== image) return;
-
-    pending = undefined;
     displayed = target;
     renderPhoto(image, photo);
-    const url = flowHref(tag, photo.id);
     if (addHistory && url !== location.pathname + location.search)
       history.pushState(null, '', url);
     status.textContent = '';
-    announcement.textContent = `${photo.title}. Photograph ${displayed + 1} of ${photos.length}.`;
+    announcement.textContent = counter.hidden
+      ? photo.title
+      : `${photo.title}. Photograph ${displayed + 1} of ${photos.length}.`;
     schedulePrefetch(direction);
   }
 
   function step(direction: number) {
-    void select(stepIndex(photos.length, requested, direction), direction);
+    const target = flowStep(state, requested, direction);
+    if (!target) return;
+    if ('href' in target) location.assign(target.href);
+    else void select(target.index, direction);
   }
 
   const announcement = document.createElement('p');
@@ -291,13 +355,13 @@ export function initializeFlow(viewer: HTMLElement) {
   });
   window.addEventListener('popstate', () => {
     if (dialog.open) dialog.close();
-    const params = new URLSearchParams(location.search);
-    const id = params.get('photo');
-    const target = Math.max(
-      0,
-      photos.findIndex((photo) => photo.id === id),
-    );
+    const id = photoFromUrl(scope, new URL(location.href));
+    const found = photos.findIndex((photo) => photo.id === id);
+    const target = found < 0 ? index : found;
     void select(target, Math.sign(target - displayed) || 1, false);
+  });
+  window.addEventListener('pageshow', async (event) => {
+    if (event.persisted && (await releaseChanged())) location.reload();
   });
   viewer.addEventListener('keydown', (event) => {
     if (
