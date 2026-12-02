@@ -48,6 +48,9 @@ node_modules/
 *.[rR][wW]2
 *.[xX][mM][pP]
 
+# Prepared public sample derivatives for the Flow preview.
+!/public/flow-samples/*.webp
+
 # Operating-system files.
 .DS_Store
 Thumbs.db
