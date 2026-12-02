@@ -2,6 +2,7 @@ import {
   jsonLdText,
   publishedPageMetadata,
 } from '../discovery/page-metadata.ts';
+import { relatedCollectionNavigation } from './related.ts';
 import {
   filmWindow,
   flowStep,
@@ -49,6 +50,7 @@ function releaseImage(image: HTMLImageElement) {
 
 export function initializeFlow(viewer: HTMLElement) {
   const state = JSON.parse(viewer.dataset.flow!) as FlowState;
+  const updateRelated = relatedCollectionNavigation(viewer, state);
   const { scope, photos, index, version } = state;
   const hero = viewer.querySelector<HTMLAnchorElement>('[data-hero]')!;
   const title = viewer.querySelector<HTMLElement>('[data-title]')!;
@@ -309,6 +311,7 @@ export function initializeFlow(viewer: HTMLElement) {
     }
     displayed = target;
     renderPhoto(image, photo);
+    void updateRelated?.(photo.id);
     if (addHistory && url !== location.pathname + location.search)
       history.pushState(null, '', url);
     syncPublicHead();

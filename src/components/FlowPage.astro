@@ -10,6 +10,8 @@ import {
 } from '../flow/view.ts';
 import '../flow/viewer.css';
 import PublicHead from './PublicHead.astro';
+import RelatedCollections from './RelatedCollections.astro';
+import type { RelatedCollection } from '../flow/view.ts';
 import type { PageMetadata } from '../discovery/page-metadata.ts';
 
 interface Props {
@@ -17,8 +19,9 @@ interface Props {
   name: string;
   notes: string;
   metadata?: PageMetadata;
+  related?: RelatedCollection[];
 }
-const { state, name, notes, metadata } = Astro.props;
+const { state, name, notes, metadata, related = [] } = Astro.props;
 const { scope, photos, index, boundaries } = state;
 const sample = scope.kind === 'sample';
 const photo = photos[index];
@@ -174,6 +177,7 @@ const next = flowStepHref(state, index, 1);
           {notes && <p>{notes}</p>}
         </section>
       )}
+      {!sample && <RelatedCollections items={related} photoId={photo.id} />}
       <footer class="flow-footer" id="sample-source">
         <a href="/">Brian Morris Photography</a>
         {sample ? (

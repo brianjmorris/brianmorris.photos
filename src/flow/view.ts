@@ -26,6 +26,12 @@ export interface FlowPhoto {
   thumbnail: FlowImage;
 }
 
+export interface RelatedCollection {
+  name: string;
+  tagIds: string[];
+  previews: { id: string; title: string; image: FlowImage }[];
+}
+
 export type LiveScope =
   | { kind: 'all' }
   | { kind: 'tag'; id: string }

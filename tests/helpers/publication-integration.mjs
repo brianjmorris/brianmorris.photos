@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { CatalogueRepository } from '../../src/catalogue/repository.ts';
+import { CollectionRepository } from '../../src/catalogue/collections.ts';
 import {
   publicationAssetKey,
   publicationAssetPath,
@@ -42,7 +43,12 @@ export async function verifyPhotoPublication(
     aliases: ['Test alias'],
     notes: 'Reviewed public notes',
   });
-  const photo = await catalogue.createPhoto([tag.tagId]);
+  const secondTag = await catalogue.createTag({
+    name: 'Synthetic coast',
+    notes: '',
+    aliases: [],
+  });
+  const photo = await catalogue.createPhoto([tag.tagId, secondTag.tagId]);
   const id = photo.photoId;
   const draft = await catalogue.savePhotoMetadataDraft(id, photo.revision, {
     title: 'private-filename',
@@ -333,6 +339,129 @@ export async function verifyPhotoPublication(
     await catalogue.listPublishedTagPhotos(tag.tagId, 1)
   )[0].firstPublishedAt;
 
+  const collections = new CollectionRepository(database);
+  const selected = await collections.createDraft({
+    tagIds: [tag.tagId, secondTag.tagId],
+    name: 'Public Harbour Collection',
+    notes: 'Reviewed collection notes',
+    featuredOrder: null,
+    coverPhotoId: null,
+  });
+  const collectionId = selected.collectionId;
+  const relatedUrl = (version) =>
+    `/api/public/related?photo=${id}&version=${version}`;
+  const dashboardCollection = '/dashboard/collections?edit=' + collectionId;
+  assert.match(
+    await (await send(dashboardCollection)).text(),
+    /Publish saved collection/,
+  );
+  assert.deepEqual(
+    await (await publicGet(relatedUrl(active.baseVersion))).json(),
+    [],
+  );
+  const changeCollection = (
+    publication,
+    expectedRevision,
+    baseVersion,
+    requestId,
+  ) =>
+    send('/dashboard/collections', {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        collectionId,
+        publication,
+        expectedRevision,
+        baseVersion,
+        requestId,
+      }),
+    });
+  const publishId = randomUUID();
+  const publishCollection = await changeCollection(
+    'publish',
+    selected.revision,
+    active.baseVersion,
+    publishId,
+  );
+  assert.equal(
+    publishCollection.status,
+    303,
+    await publishCollection.clone().text(),
+  );
+  assert.equal(
+    (
+      await changeCollection(
+        'publish',
+        selected.revision,
+        active.baseVersion,
+        publishId,
+      )
+    ).status,
+    303,
+  );
+  const withCollection = await getStatus();
+  assert.equal((await publicGet(relatedUrl(active.baseVersion))).status, 409);
+  const data = await (
+    await publicGet(relatedUrl(withCollection.baseVersion))
+  ).json();
+  assert.deepEqual(
+    data.map(({ name }) => name),
+    ['Public Harbour Collection'],
+  );
+  assert.match(
+    await (await publicGet(publicPath)).text(),
+    /Related collections.*Public Harbour Collection/s,
+  );
+  assert.match(
+    await (await publicGet('/collections/' + collectionId)).text(),
+    /Reviewed collection notes/,
+  );
+  const draftOnly = await collections.saveDraft(
+    collectionId,
+    selected.revision,
+    {
+      ...selected,
+      name: 'Private edited name',
+    },
+  );
+  assert.equal(
+    (
+      await changeCollection(
+        'publish',
+        selected.revision,
+        withCollection.baseVersion,
+        randomUUID(),
+      )
+    ).status,
+    409,
+  );
+  assert.doesNotMatch(
+    await (await publicGet(publicPath)).text(),
+    /Private edited name/,
+  );
+  assert.equal(
+    (
+      await changeCollection(
+        'withdraw',
+        selected.revision,
+        withCollection.baseVersion,
+        randomUUID(),
+      )
+    ).status,
+    303,
+  );
+  assert.equal((await publicGet('/collections/' + collectionId)).status, 404);
+  assert.equal(
+    (await collections.getDraft(collectionId)).revision,
+    draftOnly.revision,
+  );
+  assert.deepEqual(
+    await (await publicGet(relatedUrl((await getStatus()).baseVersion))).json(),
+    [],
+  );
+  assert.equal((await publicGet(assetPath)).status, 200);
+
   const { preview: next } = await stage(draft.revision);
   assert.equal((await put(next.version)).status, 204);
   assert.equal((await seal(next.version)).status, 200);
@@ -348,7 +477,7 @@ export async function verifyPhotoPublication(
   assertPrivate(dashboard);
   const withdraw = {
     action: 'withdraw',
-    baseVersion: active.baseVersion,
+    baseVersion: (await getStatus()).baseVersion,
     expected: active.live,
     requestId: randomUUID(),
   };

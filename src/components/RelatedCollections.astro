@@ -1,0 +1,65 @@
+---
+import { photoHref, type RelatedCollection } from '../flow/view.ts';
+interface Props {
+  items: RelatedCollection[];
+  photoId: string;
+}
+const { items, photoId } = Astro.props;
+---
+
+<section
+  class="flow-related"
+  data-related
+  hidden={!items.length}
+  aria-labelledby="related-collections-title"
+>
+  <h2 id="related-collections-title">Related collections</h2>
+  <div class="flow-related-list" data-related-list>
+    {items.map((item) => (
+      <article>
+        <h3>
+          <a href={photoHref({ kind: 'tags', ids: item.tagIds }, photoId)}>
+            {item.name}
+          </a>
+        </h3>
+        {item.previews.length > 0 && (
+          <ul>
+            {item.previews.map((preview) => (
+              <li>
+                <a
+                  href={photoHref(
+                    { kind: 'tags', ids: item.tagIds },
+                    preview.id,
+                  )}
+                  aria-label={preview.title + ' in ' + item.name}
+                >
+                  <img
+                    {...preview.image}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </article>
+    ))}
+  </div>
+  <template data-related-card>
+    <article>
+      <h3>
+        <a></a>
+      </h3>
+      <ul></ul>
+    </article>
+  </template>
+  <template data-related-preview>
+    <li>
+      <a>
+        <img alt="" loading="lazy" decoding="async" />
+      </a>
+    </li>
+  </template>
+</section>

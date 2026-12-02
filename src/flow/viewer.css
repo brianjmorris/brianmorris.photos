@@ -329,6 +329,56 @@
   padding-block: 0.6rem 1.2rem;
 }
 
+.flow-related {
+  display: grid;
+  gap: 1.25rem;
+  margin-block: 3.5rem;
+}
+
+.flow-related h2,
+.flow-related h3 {
+  margin: 0;
+  font:
+    400 1.5rem / 1.2 Georgia,
+    serif;
+}
+
+.flow-related h3 {
+  font-size: 1.15rem;
+}
+
+.flow-related h3 a {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  text-decoration: underline;
+  text-underline-offset: 0.24em;
+}
+
+.flow-related-list {
+  display: grid;
+  gap: 1rem 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.flow-related ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flow-related img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 3px;
+}
+
 .flow-dialog {
   width: min(94vw, 77.5rem);
   max-height: 94svh;

@@ -21,6 +21,7 @@ import {
 import { discoverySource, seedDiscovery } from './helpers/discovery.mjs';
 import { seedCatalogue } from './helpers/catalogue-fixtures.mjs';
 import { attachBrowseFixtures } from './helpers/published-browse.mjs';
+import { readRelatedCollections } from '../src/discovery/related-collections.ts';
 import { indexingAllowed, jsonLdText } from '../src/discovery/page-metadata.ts';
 import {
   sitemapIndex,
@@ -147,6 +148,20 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.equal(recognized.view.notes, 'Approved collection notes');
     assert.deepEqual(recognized.items, intersection.items);
     assert.equal(recognized.nextCursor, intersection.nextCursor);
+    const selected = recognized.photos[0].id;
+    const related = await readRelatedCollections(db, selected, 1);
+    assert.equal(related[0].name, 'Published selection');
+    assert.deepEqual(related[0].tagIds, ids);
+    assert(related[0].previews.length > 0);
+    assert(related[0].previews.length <= 3);
+    assert(
+      related[0].previews.every(
+        ({ id }) => id !== selected && matches.some((photo) => photo.id === id),
+      ),
+    );
+    assert.deepEqual(await readRelatedCollections(db, selected, 1, ids), []);
+    assert.equal(await readRelatedCollections(db, selected, 10000), null);
+    assert.deepEqual(await readRelatedCollections(db, legacy.id, 1), []);
     const origin = 'https://brianmorris.photos';
     const sitemap = await sitemapIndex(db, origin);
     const sitemapCount = [...sitemap.matchAll(/<sitemap>/g)].length;

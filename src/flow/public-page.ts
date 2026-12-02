@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import type { AstroGlobal } from 'astro';
 import { publicationHeaders } from '../catalogue/live-photos.ts';
 import { browseId, readPublishedBrowse } from '../discovery/published.ts';
+import { readRelatedCollections } from '../discovery/related-collections.ts';
 import {
   indexingAllowed,
   noIndex,
@@ -15,6 +16,7 @@ import {
   type FlowState,
   type FlowTag,
   type LiveScope,
+  type RelatedCollection,
 } from './view.ts';
 
 interface PublicPage {
@@ -23,6 +25,7 @@ interface PublicPage {
   notes: string;
   links: FlowTag[];
   metadata: PageMetadata;
+  related: RelatedCollection[];
 }
 
 export function browseFailure(status: 404 | 503) {
@@ -87,6 +90,7 @@ export async function publicFlowPage(
       notes: '',
       links: [],
       metadata: publishedPageMetadata(state, state.index, astro.url)!,
+      related: [],
     };
   }
 
@@ -145,12 +149,22 @@ export async function publicFlowPage(
       },
     };
     const metadata = publishedPageMetadata(state, index, astro.url)!;
+    const focus = photos[index];
+    const related = focus
+      ? ((await readRelatedCollections(
+          db,
+          focus.id,
+          version,
+          scope.kind === 'tags' ? scope.ids : [],
+        ).catch(() => null)) ?? [])
+      : [];
     const contents = {
       state,
       name: view.name,
       notes: view.notes,
       links: view.links ?? [],
       metadata,
+      related,
     };
     const headers = {
       ...publicationHeaders(),
@@ -166,7 +180,7 @@ export async function publicFlowPage(
       const tag = Array.from(new Uint8Array(digest), (value) =>
         value.toString(16).padStart(2, '0'),
       ).join('');
-      const etag = `W/"flow-2-${version}-${tag}"`;
+      const etag = `W/"flow-3-${version}-${tag}"`;
       const cachedHeaders = {
         ...headers,
         'Cache-Control': 'public, no-cache, must-revalidate',

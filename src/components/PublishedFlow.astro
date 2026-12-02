@@ -11,11 +11,11 @@ interface Props {
   page: PublicPage;
 }
 const { page } = Astro.props;
-const { state, name, notes, metadata, links } = page;
+const { state, name, notes, metadata, links, related } = page;
 ---
 
 {state.photos.length ? (
-  <FlowPage {state} {name} {notes} {metadata} />
+  <FlowPage {state} {name} {notes} {metadata} {related} />
 ) : (
   <BaseLayout
     title={
