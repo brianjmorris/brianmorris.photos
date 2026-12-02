@@ -11,11 +11,11 @@ interface Props {
   page: PublicPage;
 }
 const { page } = Astro.props;
-const { state, name, notes, canonical, links } = page;
+const { state, name, notes, metadata, links } = page;
 ---
 
 {state.photos.length ? (
-  <FlowPage {state} {name} {notes} {canonical} />
+  <FlowPage {state} {name} {notes} {metadata} />
 ) : (
   <BaseLayout
     title={
@@ -24,8 +24,8 @@ const { state, name, notes, canonical, links } = page;
         : name + ' · Brian Morris Photography'
     }
     description="Photography by Brian Morris."
+    {metadata}
   >
-    <link slot="head" rel="canonical" href={canonical} />
     <h1>{state.scope.kind === 'all' ? 'Brian Morris' : name}</h1>
     <p>
       {state.scope.kind === 'all'

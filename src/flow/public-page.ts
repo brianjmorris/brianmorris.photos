@@ -3,6 +3,12 @@ import type { AstroGlobal } from 'astro';
 import { publicationHeaders } from '../catalogue/live-photos.ts';
 import { browseId, readPublishedBrowse } from '../discovery/published.ts';
 import {
+  indexingAllowed,
+  noIndex,
+  publishedPageMetadata,
+  type PageMetadata,
+} from '../discovery/page-metadata.ts';
+import {
   pageHref,
   photoHref,
   scopePath,
@@ -16,7 +22,7 @@ interface PublicPage {
   name: string;
   notes: string;
   links: FlowTag[];
-  canonical: URL;
+  metadata: PageMetadata;
 }
 
 export function browseFailure(status: 404 | 503) {
@@ -26,7 +32,7 @@ export function browseFailure(status: 404 | 503) {
       : 'Photographs are temporarily unavailable.',
     {
       status,
-      headers: { ...publicationHeaders(), 'X-Robots-Tag': 'noindex, nofollow' },
+      headers: { ...publicationHeaders(), 'X-Robots-Tag': noIndex },
     },
   );
 }
@@ -42,6 +48,12 @@ export async function publicFlowPage(
   directPhoto?: string,
 ): Promise<PublicPage | Response> {
   const db = env.CATALOGUE;
+  const origin = (astro.site ?? astro.url).origin;
+  const indexingEnabled = indexingAllowed(
+    astro.url,
+    astro.site,
+    env.PUBLIC_INDEXING,
+  );
   const ordinaryHome = scope.kind === 'all' && directPhoto === undefined;
   const root = scopePath(scope);
   const cursor =
@@ -55,18 +67,26 @@ export async function publicFlowPage(
     return browseFailure(404);
   if (!db || !env.DRAFT_PHOTOS) {
     if (!ordinaryHome) return browseFailure(404);
-    headersFor(astro, publicationHeaders());
-    return {
-      state: {
-        scope,
-        index: 0,
-        photos: [],
-        boundaries: { previous: null, next: null },
+    const state: FlowState = {
+      scope,
+      index: 0,
+      photos: [],
+      boundaries: { previous: null, next: null },
+      discovery: {
+        origin,
+        indexingEnabled,
+        namedCollection: false,
+        name: 'Photographs',
+        notes: '',
       },
+    };
+    headersFor(astro, { ...publicationHeaders(), 'X-Robots-Tag': noIndex });
+    return {
+      state,
       name: 'Photographs',
       notes: '',
       links: [],
-      canonical: new URL('/', astro.site ?? astro.url),
+      metadata: publishedPageMetadata(state, state.index, astro.url)!,
     };
   }
 
@@ -95,10 +115,6 @@ export async function publicFlowPage(
     const { photos, view, version } = page;
     const last = photos.at(-1);
     const first = photos[0];
-    const canonical = new URL(
-      scope.kind === 'all' && anchor ? photoHref(scope, anchor) : root,
-      astro.site ?? astro.url,
-    );
     // The order is descending even when seeking towards newer photographs.
     const index = anchor
       ? photos.findIndex(({ id }) => id === anchor)
@@ -110,6 +126,13 @@ export async function publicFlowPage(
       photos,
       version,
       index,
+      discovery: {
+        origin,
+        indexingEnabled,
+        namedCollection: view.namedCollection,
+        name: view.name,
+        notes: view.notes.slice(0, 1000),
+      },
       boundaries: {
         previous:
           page.previousCursor && first
@@ -121,16 +144,17 @@ export async function publicFlowPage(
             : null,
       },
     };
+    const metadata = publishedPageMetadata(state, index, astro.url)!;
     const contents = {
       state,
       name: view.name,
       notes: view.notes,
       links: view.links ?? [],
-      canonical,
+      metadata,
     };
     const headers = {
       ...publicationHeaders(),
-      'X-Robots-Tag': 'noindex, nofollow',
+      'X-Robots-Tag': metadata.robots,
       'X-Catalogue-Version': String(version),
     };
     if (directPhoto || !photos.length) {
@@ -142,7 +166,7 @@ export async function publicFlowPage(
       const tag = Array.from(new Uint8Array(digest), (value) =>
         value.toString(16).padStart(2, '0'),
       ).join('');
-      const etag = `W/"flow-1-${version}-${tag}"`;
+      const etag = `W/"flow-2-${version}-${tag}"`;
       const cachedHeaders = {
         ...headers,
         'Cache-Control': 'public, no-cache, must-revalidate',

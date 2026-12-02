@@ -35,6 +35,7 @@ export async function verifyPhotoPublication(
   assertPrivate,
 ) {
   const origin = 'https://photos.example.test';
+  const canonicalOrigin = 'https://brianmorris.photos';
   const catalogue = new CatalogueRepository(database);
   const tag = await catalogue.createTag({
     name: 'Synthetic publication',
@@ -58,6 +59,8 @@ export async function verifyPhotoPublication(
     });
   const publicGet = (target, options) =>
     worker.dispatchFetch(origin + target, options);
+  const discoverableGet = (target) =>
+    worker.dispatchFetch(canonicalOrigin + target);
   const action = (body, headers) =>
     send(path, {
       method: 'POST',
@@ -152,6 +155,7 @@ export async function verifyPhotoPublication(
   assert.equal((await activate(candidate.version)).status, 409);
   assert.equal((await publicGet(publicPath)).status, 404);
   assert.equal((await publicGet('/tags/' + tag.tagId)).status, 404);
+  assert.equal((await discoverableGet('/sitemap.xml')).status, 404);
   assert.equal((await publicGet(assetPath)).status, 404);
   assert.equal((await send(previewPath)).status, 404);
   const uploaded = await put(candidate.version);
@@ -180,6 +184,7 @@ export async function verifyPhotoPublication(
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
   const html = await response.text();
+  assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, nofollow');
   assert(
     html.includes(
       `rel="canonical" href="https://brianmorris.photos${publicPath}"`,
@@ -198,6 +203,86 @@ export async function verifyPhotoPublication(
     html,
     /private-filename|private-draft-caption|43\.2|-78\.4|private-camera-comment/,
   );
+  const publishedHead = html.match(
+    /<script[^>]*id="public-json-ld"[^>]*>(.*?)<\/script>/s,
+  );
+  assert(publishedHead);
+  const structured = JSON.parse(publishedHead[1])['@graph'];
+  const imageObject = structured.find(
+    (node) => node['@type'] === 'WebPage',
+  ).mainEntity;
+  assert.deepEqual(imageObject, {
+    '@type': 'ImageObject',
+    '@id': canonicalOrigin + publicPath + '#image',
+    contentUrl: canonicalOrigin + assetPath,
+    url: canonicalOrigin + publicPath,
+    name: metadata.title,
+    encodingFormat: 'image/jpeg',
+    width: 96,
+    height: 64,
+    thumbnailUrl: canonicalOrigin + assetPath,
+    caption: metadata.caption,
+    creditText: 'Brian Morris',
+    copyrightNotice: '© Brian Morris',
+    creator: [{ '@id': canonicalOrigin + '/#brian-morris' }],
+    contentLocation: { '@type': 'Place', name: 'Toronto, Canada' },
+  });
+  const canonicalPhoto = await discoverableGet(publicPath);
+  assert.equal(
+    canonicalPhoto.headers.get('X-Robots-Tag'),
+    'index, follow, max-image-preview:large',
+  );
+  const noindexPhoto = await discoverableGet(publicPath + '?extra=1');
+  assert.equal(noindexPhoto.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  assert.equal(
+    (await discoverableGet('/flow')).headers.get('X-Robots-Tag'),
+    'noindex, nofollow',
+  );
+  assert.equal((await publicGet('/sitemap.xml')).status, 404);
+  assert.doesNotMatch(
+    await (await publicGet('/robots.txt')).text(),
+    /Sitemap:/,
+  );
+  assert.match(
+    await (await discoverableGet('/robots.txt')).text(),
+    /Sitemap: https:\/\/brianmorris\.photos\/sitemap\.xml/,
+  );
+  const sitemap = await discoverableGet('/sitemap.xml');
+  assert.equal(sitemap.status, 200);
+  assert.equal(
+    sitemap.headers.get('Content-Type'),
+    'application/xml; charset=utf-8',
+  );
+  assert.match(
+    await sitemap.text(),
+    /<sitemapindex[^>]*>.*https:\/\/brianmorris\.photos\/sitemap-1\.xml/,
+  );
+  const urlset = await discoverableGet('/sitemap-1.xml');
+  assert.equal(urlset.status, 200);
+  const sitemapText = await urlset.text();
+  const stamp = (
+    await database
+      .prepare(
+        'SELECT activated_at FROM catalogue_release_activations WHERE release_version=?',
+      )
+      .bind(candidate.version)
+      .first()
+  ).activated_at;
+  assert(
+    sitemapText.includes(
+      `<loc>${canonicalOrigin + publicPath}</loc><lastmod>${new Date(stamp).toISOString()}</lastmod>`,
+    ),
+  );
+  assert(
+    sitemapText.includes(
+      `<image:loc>${canonicalOrigin + assetPath}</image:loc>`,
+    ),
+  );
+  assert.doesNotMatch(
+    sitemapText,
+    /dashboard|flow|private-|<loc>[^<]*\?photo=/,
+  );
+  assert.equal((await discoverableGet('/sitemap-10000.xml')).status, 404);
   const tagPath = '/tags/' + tag.tagId;
   const tagView = await publicGet(tagPath);
   assert.equal(tagView.status, 200);
@@ -272,6 +357,10 @@ export async function verifyPhotoPublication(
   assert.equal((await publicGet(publicPath)).status, 404);
   assert.equal((await publicGet(assetPath)).status, 404);
   assert.equal((await publicGet(torontoPath)).status, 404);
+  assert.equal((await discoverableGet('/sitemap.xml')).status, 404);
+  const emptyShard = await discoverableGet('/sitemap-1.xml');
+  assert.equal(emptyShard.status, 200);
+  assert.doesNotMatch(await emptyShard.text(), /<url>|<image:image>/);
   assert.equal((await publicGet(tagPath + '?photo=' + id)).status, 404);
   const afterTag = await publicGet(tagPath, {
     headers: { 'If-None-Match': etag },

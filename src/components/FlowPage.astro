@@ -9,14 +9,16 @@ import {
   type FlowState,
 } from '../flow/view.ts';
 import '../flow/viewer.css';
+import PublicHead from './PublicHead.astro';
+import type { PageMetadata } from '../discovery/page-metadata.ts';
 
 interface Props {
   state: FlowState;
   name: string;
   notes: string;
-  canonical?: URL;
+  metadata?: PageMetadata;
 }
-const { state, name, notes, canonical } = Astro.props;
+const { state, name, notes, metadata } = Astro.props;
 const { scope, photos, index, boundaries } = state;
 const sample = scope.kind === 'sample';
 const photo = photos[index];
@@ -33,17 +35,18 @@ const next = flowStepHref(state, index, 1);
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="robots" content="noindex, nofollow" />
-    <meta
-      name="description"
-      content={
-        sample
-          ? 'A preview of the Flow photography viewer using sample photographs.'
-          : photo.caption || notes || 'Photography by Brian Morris.'
-      }
-    />
-    {canonical && <link rel="canonical" href={canonical} />}
-    <title>{scope.kind === 'all' ? photo.title : name} · Brian Morris Photography</title>
+    {metadata ? (
+      <PublicHead {metadata} />
+    ) : (
+      <Fragment>
+        <meta name="robots" content="noindex, nofollow" />
+        <meta
+          name="description"
+          content="A preview of the Flow photography viewer using sample photographs."
+        />
+        <title>{name} · Brian Morris Photography</title>
+      </Fragment>
+    )}
   </head>
   <body>
     <a class="flow-skip" href="#photograph">

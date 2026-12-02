@@ -1,0 +1,17 @@
+---
+import { jsonLdText, type PageMetadata } from '../discovery/page-metadata.ts';
+
+const { metadata } = Astro.props as { metadata: PageMetadata };
+---
+
+<title>{metadata.title}</title>
+<link rel="canonical" href={metadata.canonical} />
+<meta name="description" content={metadata.description} />
+<meta name="robots" content={metadata.robots} />
+<meta name="theme-color" content="#f5f4ef" />
+<script
+  is:inline
+  id="public-json-ld"
+  type="application/ld+json"
+  set:html={jsonLdText(metadata.structured)}
+/>

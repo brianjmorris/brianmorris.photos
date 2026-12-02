@@ -30,6 +30,8 @@ interface BrowseRow {
   alt_text: string | null;
   credit: string | null;
   copyright: string | null;
+  copyright_owners: string | null;
+  creators: string | null;
   tags: string;
   places: string;
   variants: string;
@@ -39,6 +41,7 @@ interface BrowseContext {
   name: string;
   notes: string;
   links?: FlowTag[];
+  namedCollection: boolean;
 }
 
 function publishFields(row: BrowseRow): FlowPhoto {
@@ -62,6 +65,10 @@ function publishFields(row: BrowseRow): FlowPhoto {
     alt: row.alt_text || row.title || 'Photograph',
     credit: row.credit ?? '',
     copyright: row.copyright ?? '',
+    copyrightOwners: row.copyright_owners
+      ? (JSON.parse(row.copyright_owners) as string[])
+      : [],
+    creators: row.creators ? (JSON.parse(row.creators) as string[]) : [],
     tags: JSON.parse(row.tags) as FlowTag[],
     places,
     place: [...new Set(places.map(({ name }) => name))].join(', '),
@@ -181,6 +188,8 @@ export function browseWindowSql({ query, seek, limit }: PreparedWindow) {
       json_extract(j.plan_json,'$.snapshot.altText') AS alt_text,
       json_extract(j.plan_json,'$.snapshot.metadata.credit') AS credit,
       json_extract(j.plan_json,'$.snapshot.metadata.copyrightNotice') AS copyright,
+      json_extract(j.plan_json,'$.snapshot.metadata.copyrightOwners') AS copyright_owners,
+      json_extract(j.plan_json,'$.snapshot.metadata.creators') AS creators,
       json_extract(j.plan_json,'$.snapshot.variants') AS variants,
       (SELECT json_group_array(json_object('id',json_extract(t.value,'$.id'),'name',json_extract(t.value,'$.name')))
         FROM json_each(j.plan_json,'$.snapshot.tags') t) AS tags,
@@ -292,6 +301,7 @@ export async function readPublishedBrowse(
     name: [...new Set([contextName, ...parents].filter(Boolean))].join(', '),
     notes: contextRow?.notes || EMPTY_TEXT.notes,
     links,
+    namedCollection: scope.kind === 'tags' && !!contextRow?.name,
   };
   return {
     ...result,

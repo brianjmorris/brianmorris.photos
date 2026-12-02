@@ -21,6 +21,12 @@ import {
 import { discoverySource, seedDiscovery } from './helpers/discovery.mjs';
 import { seedCatalogue } from './helpers/catalogue-fixtures.mjs';
 import { attachBrowseFixtures } from './helpers/published-browse.mjs';
+import { indexingAllowed, jsonLdText } from '../src/discovery/page-metadata.ts';
+import {
+  sitemapIndex,
+  sitemapPage,
+  sitemapPageSize,
+} from '../src/discovery/sitemap.ts';
 
 const request = (overrides = {}) => ({
   version: 1,
@@ -45,6 +51,19 @@ const ready = (items, extra = {}) => ({
   hasNewer: false,
   hasOlder: true,
   ...extra,
+});
+
+it('keeps editorial JSON-LD inside its script and requires the canonical host and launch flag', () => {
+  const text = '</script><script>test</script> & Québec\u2028';
+  const serialized = jsonLdText({ text });
+  assert.doesNotMatch(serialized, /<|\u2028/);
+  assert.deepEqual(JSON.parse(serialized), { text });
+  const site = new URL('https://brianmorris.photos/');
+  assert(indexingAllowed(site, site, 'enabled'));
+  assert(!indexingAllowed(site, site, undefined));
+  assert(
+    !indexingAllowed(new URL('https://example.workers.dev/'), site, 'enabled'),
+  );
 });
 
 it('backfills and seeks the live browse projection with indexed, release-bound windows', async (context) => {
@@ -128,6 +147,34 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.equal(recognized.view.notes, 'Approved collection notes');
     assert.deepEqual(recognized.items, intersection.items);
     assert.equal(recognized.nextCursor, intersection.nextCursor);
+    const origin = 'https://brianmorris.photos';
+    const sitemap = await sitemapIndex(db, origin);
+    const sitemapCount = [...sitemap.matchAll(/<sitemap>/g)].length;
+    assert(sitemapCount >= 2);
+    const shards = await Promise.all(
+      Array.from({ length: sitemapCount }, (_, i) =>
+        sitemapPage(db, origin, i + 1),
+      ),
+    );
+    assert(
+      shards.every(
+        (shard) => [...shard.matchAll(/<url>/g)].length <= sitemapPageSize,
+      ),
+    );
+    const addresses = shards.flatMap((shard) =>
+      [...shard.matchAll(/<url><loc>([^<]+)<\/loc>/g)].map(([, loc]) => loc),
+    );
+    assert.equal(new Set(addresses).size, addresses.length);
+    assert.equal(
+      addresses.filter((url) => url.startsWith(origin + '/photos/')).length,
+      active.length,
+    );
+    assert(!addresses.includes(origin + '/photos/' + legacy.id));
+    assert(
+      addresses.includes(
+        origin + '/explore?' + new URLSearchParams({ tags: ids.join(',') }),
+      ),
+    );
     assert.deepEqual(
       await readPublishedBrowse(db, place, { cursor: old.nextCursor }),
       error('invalid_cursor'),
@@ -214,6 +261,19 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.equal(refreshed.photos[0].id, active[1].id);
     assert.equal(refreshed.photos[0].places[0].name, 'New place');
     assert.match(refreshed.photos[0].thumbnail.src, /\/image\/10001\//);
+    const merged = (
+      await Promise.all(
+        Array.from({ length: sitemapCount }, (_, i) =>
+          sitemapPage(db, origin, i + 1),
+        ),
+      )
+    ).join('');
+    assert(!merged.includes('/photos/' + active[0].id));
+    assert(
+      merged.includes(
+        `<loc>${origin}/photos/${active[1].id}</loc><lastmod>1970-01-01T00:00:00.001Z</lastmod>`,
+      ),
+    );
     assert.deepEqual(
       (await db.prepare('PRAGMA foreign_key_check').all()).results,
       [],

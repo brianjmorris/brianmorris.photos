@@ -1,10 +1,14 @@
 ---
+import PublicHead from '../components/PublicHead.astro';
+import type { PageMetadata } from '../discovery/page-metadata.ts';
+
 interface Props {
   title: string;
   description: string;
+  metadata?: PageMetadata;
 }
 
-const { title, description } = Astro.props;
+const { title, description, metadata } = Astro.props;
 ---
 
 <!doctype html>
@@ -12,10 +16,15 @@ const { title, description } = Astro.props;
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content={description} />
-    <meta name="robots" content="noindex, nofollow" />
-    <title>{title}</title>
-    <slot name="head" />
+    {metadata ? (
+      <PublicHead {metadata} />
+    ) : (
+      <Fragment>
+        <meta name="description" content={description} />
+        <meta name="robots" content="noindex, nofollow" />
+        <title>{title}</title>
+      </Fragment>
+    )}
   </head>
   <body>
     <main>

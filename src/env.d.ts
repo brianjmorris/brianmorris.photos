@@ -14,6 +14,7 @@ declare global {
       ACCESS_AUDIENCE?: string;
       CATALOGUE?: CatalogueDatabase;
       DRAFT_PHOTOS?: DraftPhotoBucket;
+      PUBLIC_INDEXING?: string;
     }
   }
 }

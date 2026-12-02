@@ -1,4 +1,8 @@
 import {
+  jsonLdText,
+  publishedPageMetadata,
+} from '../discovery/page-metadata.ts';
+import {
   filmWindow,
   flowStep,
   flowStepHref,
@@ -227,17 +231,27 @@ export function initializeFlow(viewer: HTMLElement) {
         return item;
       }),
     );
-    if (scope.kind === 'all') {
-      document.title = photo.title + ' · Brian Morris Photography';
-      const canonical =
-        document.querySelector<HTMLLinkElement>('[rel="canonical"]');
-      if (canonical)
-        canonical.href = new URL(
-          photoHref(scope, photo.id),
-          canonical.href,
-        ).href;
-    }
     updateFilm(photo);
+  }
+
+  function syncPublicHead() {
+    const metadata = publishedPageMetadata(
+      state,
+      displayed,
+      new URL(location.href),
+    );
+    if (!metadata) return;
+    document.title = metadata.title;
+    document.querySelector<HTMLLinkElement>('[rel="canonical"]')!.href =
+      metadata.canonical;
+    document.querySelector<HTMLMetaElement>(
+      'meta[name="description"]',
+    )!.content = metadata.description;
+    document.querySelector<HTMLMetaElement>('meta[name="robots"]')!.content =
+      metadata.robots;
+    document.querySelector('#public-json-ld')!.textContent = jsonLdText(
+      metadata.structured,
+    );
   }
 
   async function select(
@@ -257,6 +271,7 @@ export function initializeFlow(viewer: HTMLElement) {
     if (target === displayed && hero.querySelector('img')!.naturalWidth) {
       status.textContent = '';
       schedulePrefetch(direction);
+      syncPublicHead();
       if (!recordHistory && (await releaseChanged()) && requested === target)
         location.reload();
       return;
@@ -296,6 +311,7 @@ export function initializeFlow(viewer: HTMLElement) {
     renderPhoto(image, photo);
     if (addHistory && url !== location.pathname + location.search)
       history.pushState(null, '', url);
+    syncPublicHead();
     status.textContent = '';
     announcement.textContent = counter.hidden
       ? photo.title

@@ -18,6 +18,8 @@ export interface FlowPhoto {
   source?: string;
   credit?: string;
   copyright?: string;
+  copyrightOwners?: string[];
+  creators?: string[];
   places?: FlowTag[];
   tags: FlowTag[];
   images: FlowImage[];
@@ -43,6 +45,13 @@ export interface FlowState {
   photos: FlowPhoto[];
   version?: number;
   boundaries: FlowBoundaries;
+  discovery?: {
+    origin: string;
+    indexingEnabled: boolean;
+    namedCollection: boolean;
+    name: string;
+    notes: string;
+  };
 }
 
 export function scopePath(scope: FlowScope) {

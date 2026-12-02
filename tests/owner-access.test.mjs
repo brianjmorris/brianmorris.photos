@@ -526,6 +526,7 @@ describe('private request boundary', () => {
                 name,
                 { type: 'text', value },
               ]),
+              ['PUBLIC_INDEXING', { type: 'text', value: 'enabled' }],
               [
                 'CATALOGUE',
                 {
