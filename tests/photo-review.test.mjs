@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { verifyDerivativeJpeg } from '../src/photo-review/derivative-jpeg.ts';
+import {
+  createExportMetadata,
+  defaultExportMetadata,
+  embedExportMetadata,
+  emptyExportMetadata,
+} from '../src/photo-review/derivative-metadata.ts';
+import { fitDerivative } from '../src/photo-review/derivative-recipe.ts';
 import {
   addRequiredTags,
   draftDetails,
@@ -17,6 +25,179 @@ import {
 const a = { tagId: 'a', name: 'Harbour' },
   b = { tagId: 'b', name: 'Winter' },
   c = { tagId: 'c', name: 'Night' };
+
+describe('protected derivative preparation', () => {
+  it('inserts one bounded XMP packet without changing the encoded JPEG bytes', async () => {
+    const original = Uint8Array.from([
+      0xff,
+      0xd8,
+      0xff,
+      0xe0,
+      0,
+      16,
+      ...Buffer.from('JFIF\0'),
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0xff,
+      0xc0,
+      0,
+      2,
+      0xff,
+      0xda,
+      0,
+      2,
+      42,
+      0xff,
+      0xd9,
+    ]);
+    const fields = {
+      ...defaultExportMetadata,
+      creators: 'Brian Morris\nZoë 李\nBrian Morris',
+      caption: '<Location> & "light"',
+      place: 'Île d’Orléans',
+      city: 'Québec',
+      country: 'Canada',
+      copyrightOwners: 'Photo owner',
+      copyrightNotice: '© Photo owner',
+      keywords: 'night\nnight\nwater',
+      captureDate: '2024-11-03T01:30:00.040-04:00',
+      latitude: '45.12345',
+      originalFilename: 'private.jpg',
+    };
+    const { recipe, segment } = createExportMetadata(fields);
+    assert.deepEqual(recipe.fields.creators, ['Brian Morris', 'Zoë 李']);
+    assert.deepEqual(recipe.fields.keywords, ['night', 'water']);
+    const xmp = new TextDecoder().decode(segment.subarray(4));
+    assert.match(xmp, /&lt;Location&gt; &amp; "light"/);
+    assert.doesNotMatch(xmp, /45\.12345|private\.jpg|GPS/);
+    const source = new Blob([original], { type: 'image/jpeg' });
+    const output = new Uint8Array(
+      await (await embedExportMetadata(source, segment)).arrayBuffer(),
+    );
+    const offset = verifyDerivativeJpeg(original);
+    assert.equal(offset, 20);
+    assert.deepEqual(output.subarray(offset, offset + segment.length), segment);
+    assert.deepEqual(
+      Buffer.concat([
+        output.subarray(0, offset),
+        output.subarray(offset + segment.length),
+      ]),
+      Buffer.from(original),
+    );
+    await assert.rejects(
+      embedExportMetadata(new Blob([output]), segment),
+      /unexpected jpeg encoder metadata/i,
+    );
+    assert.equal(createExportMetadata(emptyExportMetadata).segment, null);
+    assert.throws(
+      () => createExportMetadata({ ...fields, caption: 'invalid\u0000text' }),
+      /character/,
+    );
+    assert.throws(
+      () =>
+        createExportMetadata({
+          ...fields,
+          caption: '&'.repeat(10000),
+          keywords: Array.from(
+            { length: 64 },
+            (_, index) => index + '&'.repeat(190),
+          ).join('\n'),
+        }),
+      /too much text/i,
+    );
+  });
+
+  it('preserves common ratios in either orientation and bounds whole-pixel rounding without upscaling', () => {
+    for (const edge of [320, 640, 1280, 2400]) {
+      const landscape = fitDerivative(8256, 5504, edge);
+      const portrait = fitDerivative(5504, 8256, edge);
+      assert(landscape.width <= edge);
+      assert.equal(landscape.width * 2, landscape.height * 3);
+      assert.deepEqual(portrait, {
+        width: landscape.height,
+        height: landscape.width,
+      });
+      const odd = fitDerivative(4001, 6007, edge);
+      assert(Math.abs(odd.width - (4001 * odd.height) / 6007) <= 0.5);
+    }
+    assert.deepEqual(fitDerivative(850, 600, 320), { width: 306, height: 216 });
+    assert.deepEqual(fitDerivative(123, 87, 320), { width: 123, height: 87 });
+  });
+
+  it('rejects private JPEG segments before or between scans and after the image', () => {
+    const soi = [0xff, 0xd8];
+    const jfif = [
+      0xff,
+      0xe0,
+      0,
+      16,
+      ...Buffer.from('JFIF\0'),
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+    ];
+    // Only the marker envelope is relevant. Chrome exercises real JPEG decoding.
+    const frame = [0xff, 0xc2, 0, 2];
+    const scan = [0xff, 0xda, 0, 2, 3, 0xff, 0, 5, 0xff, 0xd0, 4];
+    const eoi = [0xff, 0xd9];
+    assert.doesNotThrow(() =>
+      verifyDerivativeJpeg(
+        Uint8Array.from([...soi, ...jfif, ...frame, ...scan, ...scan, ...eoi]),
+      ),
+    );
+    for (const marker of [0xe1, 0xed, 0xfe]) {
+      const privateMetadata = [0xff, marker, 0, 3, 65];
+      assert.throws(
+        () =>
+          verifyDerivativeJpeg(
+            Uint8Array.from([
+              ...soi,
+              ...privateMetadata,
+              ...frame,
+              ...scan,
+              ...eoi,
+            ]),
+          ),
+        /unexpected jpeg encoder metadata/i,
+      );
+      assert.throws(
+        () =>
+          verifyDerivativeJpeg(
+            Uint8Array.from([
+              ...soi,
+              ...frame,
+              ...scan,
+              ...privateMetadata,
+              ...scan,
+              ...eoi,
+            ]),
+          ),
+        /unexpected jpeg encoder metadata/i,
+      );
+    }
+    assert.throws(
+      () =>
+        verifyDerivativeJpeg(
+          Uint8Array.from([...soi, ...frame, ...scan, ...eoi, 0]),
+        ),
+      /invalid jpeg/i,
+    );
+  });
+});
+
 describe('local photograph selection', () => {
   it('distinguishes common, mixed and newly required tags without losing unrelated tags', () => {
     const photos = [{ tags: [a, b] }, { tags: [a, c] }];

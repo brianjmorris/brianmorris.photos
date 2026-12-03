@@ -1,0 +1,136 @@
+---
+import { env } from 'cloudflare:workers';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import {
+  listLivePhotos,
+  photoPublicationPath,
+} from '../../catalogue/live-photos.ts';
+import { ReleaseRepository } from '../../catalogue/releases.ts';
+import { PhotoPublication } from '../../authoring/photo-publication.ts';
+import {
+  collectionError,
+  readCollectionBody,
+} from '../../authoring/collections.ts';
+import { invalid } from '../../catalogue/model.ts';
+
+if (!Astro.locals.owner)
+  return new Response('Sign-in required.', { status: 403 });
+if (!env.CATALOGUE || !env.DRAFT_PHOTOS)
+  return new Response('Publication storage is unavailable.', { status: 503 });
+if (!['GET', 'HEAD', 'POST'].includes(Astro.request.method))
+  return new Response(null, {
+    status: 405,
+    headers: { Allow: 'GET, HEAD, POST' },
+  });
+let error = '';
+if (Astro.request.method === 'POST') {
+  try {
+    const input = (await readCollectionBody(Astro.request, 'form')) as Record<
+      string,
+      string
+    >;
+    if (
+      !input.photoId ||
+      !input.requestId ||
+      !/^\d+$/.test(input.baseVersion) ||
+      !/^\d+$/.test(input.revision) ||
+      (input.version !== '' && !/^\d+$/.test(input.version))
+    )
+      invalid('Supply the photo and its current publication.');
+    await new PhotoPublication(env.CATALOGUE, env.DRAFT_PHOTOS).withdraw(
+      input.photoId,
+      input.requestId,
+      Number(input.baseVersion),
+      {
+        revision: Number(input.revision),
+        version: input.version ? Number(input.version) : null,
+      },
+    );
+    return Astro.redirect('/dashboard/publications?withdrawn=1', 303);
+  } catch (cause) {
+    const result = collectionError(cause);
+    Astro.response.status = result.status;
+    error = result.message;
+  }
+}
+const after = Astro.url.searchParams.get('after') ?? '';
+const photos = await listLivePhotos(
+  env.CATALOGUE,
+  /^[A-Za-z0-9_-]{0,80}$/.test(after) ? after : '',
+);
+const { version: base } = await new ReleaseRepository(env.CATALOGUE).active();
+const next = photos.length > 24 ? photos[23].id : null;
+---
+
+<BaseLayout
+  title="Published photographs"
+  description="Manage published photographs."
+>
+  <a href="/dashboard">Dashboard</a>
+  <h1>Published photographs</h1>
+  {error && <p role="alert">{error}</p>}
+  {Astro.url.searchParams.has('withdrawn') && (
+    <p role="status">Photo unpublished.</p>
+  )}
+  {photos.length === 0 && <p>No published photographs.</p>}
+  <ul>
+    {photos.slice(0, 24).map((photo) => (
+      <li>
+        {photo.version === null ? (
+          <span>{photo.title || 'Photograph ' + photo.id}</span>
+        ) : (
+          <a href={photoPublicationPath(photo.id)}>
+            {photo.title || 'Untitled photograph'}
+          </a>
+        )}
+        <form method="post" action="/dashboard/publications">
+          <input type="hidden" name="photoId" value={photo.id} />
+          <input type="hidden" name="version" value={photo.version ?? ''} />
+          <input type="hidden" name="revision" value={photo.revision} />
+          <input type="hidden" name="baseVersion" value={base} />
+          <input type="hidden" name="requestId" value={crypto.randomUUID()} />
+          <button
+            type="submit"
+            aria-label={`Unpublish ${photo.title || photo.id}`}
+          >
+            Unpublish
+          </button>
+        </form>
+      </li>
+    ))}
+  </ul>
+  {next && (
+    <a href={`/dashboard/publications?after=${encodeURIComponent(next)}`}>
+      Next photographs
+    </a>
+  )}
+</BaseLayout>
+<script>
+  document.querySelectorAll('form').forEach((form) =>
+    form.addEventListener('submit', (event) => {
+      if (
+        !window.confirm(
+          'Unpublish this photograph and remove its public image links?',
+        )
+      )
+        event.preventDefault();
+    }),
+  );
+</script>
+<style>
+  ul {
+    list-style: none;
+    padding: 0;
+  }
+  li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.7rem 0;
+    border-bottom: 1px solid #dce1da;
+  }
+  button {
+    min-height: 44px;
+  }
+</style>

@@ -1,0 +1,21 @@
+---
+import { env } from 'cloudflare:workers';
+import PublishedFlow from '../../components/PublishedFlow.astro';
+import { browseFailure, publicFlowPage } from '../../flow/public-page.ts';
+import { resolvePublicTag } from '../../discovery/published.ts';
+
+const { id } = Astro.params;
+let tag;
+try {
+  tag = id && env.CATALOGUE && (await resolvePublicTag(env.CATALOGUE, id));
+} catch {
+  return browseFailure(503);
+}
+if (!tag) return browseFailure(404);
+if (tag.id !== id)
+  return Astro.redirect('/tags/' + tag.id + Astro.url.search, 308);
+const page = await publicFlowPage(Astro, { kind: 'tag', id });
+if (page instanceof Response) return page;
+---
+
+<PublishedFlow {page} />

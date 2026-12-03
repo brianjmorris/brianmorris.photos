@@ -13,6 +13,7 @@ import {
   verifyDraftAttachments,
   verifyDraftCleanup,
 } from './helpers/draft-attachments-integration.mjs';
+import { verifyPhotoPublication } from './helpers/publication-integration.mjs';
 
 const issuer = 'https://synthetic-team.cloudflareaccess.com';
 const env = {
@@ -525,6 +526,7 @@ describe('private request boundary', () => {
                 name,
                 { type: 'text', value },
               ]),
+              ['PUBLIC_INDEXING', { type: 'text', value: 'enabled' }],
               [
                 'CATALOGUE',
                 {
@@ -626,6 +628,13 @@ describe('private request boundary', () => {
         assertPrivate,
       );
       await verifyDraftCleanup(
+        configured,
+        database,
+        bucket,
+        headers,
+        assertPrivate,
+      );
+      await verifyPhotoPublication(
         configured,
         database,
         bucket,

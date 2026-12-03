@@ -505,8 +505,12 @@ export class CatalogueRepository {
     return readPublishedPhotoPlace(this.db, id);
   }
 
-  async getPhotoDraftPlace(id: string, location: 'private' | 'public') {
-    return readDraftPhotoPlace(this.db, id, location);
+  async getPhotoDraftPlace(
+    id: string,
+    location: 'private' | 'public',
+    expectedRevision?: number,
+  ) {
+    return readDraftPhotoPlace(this.db, id, location, expectedRevision);
   }
 
   async getPhotoRevision(

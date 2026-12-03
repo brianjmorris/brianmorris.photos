@@ -3,6 +3,8 @@ import { env } from 'cloudflare:workers';
 import EditorLayout from '../../components/dashboard/EditorLayout.astro';
 import { CatalogueRepository } from '../../catalogue/repository.ts';
 import { CollectionRepository } from '../../catalogue/collections.ts';
+import { ReleaseRepository } from '../../catalogue/releases.ts';
+import { changeCollectionPublication } from '../../authoring/collection-publication.ts';
 import {
   CatalogueError,
   invalid,
@@ -27,6 +29,10 @@ const repository = env.CATALOGUE
 const tags = env.CATALOGUE ? new CatalogueRepository(env.CATALOGUE) : null;
 let error = '',
   available = Boolean(repository);
+let publicationForm = false;
+let publishedRevision: number | null = null;
+let savedRevision: number | null = null;
+let releaseVersion: number | null = null;
 let id = Astro.url.searchParams.get('edit') ?? '';
 let values = {
   tagNames: '',
@@ -50,6 +56,15 @@ if (repository && tags) {
         string,
         string
       >;
+      if ('publication' in data) {
+        publicationForm = true;
+        id = data.collectionId ?? '';
+        await changeCollectionPublication(env.CATALOGUE!, data);
+        return Astro.redirect(
+          `/dashboard/collections?edit=${encodeURIComponent(id)}&publication=${data.publication}`,
+          303,
+        );
+      }
       if (
         Object.keys(data).some(
           (key) => !['collectionId', ...Object.keys(values)].includes(key),
@@ -100,10 +115,14 @@ if (repository && tags) {
     }
   }
   try {
-    if (id && Astro.request.method !== 'POST') {
+    if (id && (Astro.request.method !== 'POST' || publicationForm)) {
       const collection = await repository.getDraft(id);
       if (!collection)
         throw new CatalogueError('not_found', 'Collection not found.');
+      savedRevision = collection.revision;
+      publishedRevision = (await repository.getPublished(id))?.revision ?? null;
+      releaseVersion = (await new ReleaseRepository(env.CATALOGUE!).active())
+        .version;
       values = {
         tagNames: (await repository.definingTags(id))
           .map((t) => t.name)
@@ -172,6 +191,16 @@ if (repository && tags) {
   {!error && Astro.url.searchParams.has('saved') && (
     <p class="notice" role="status">
       Draft saved. Published content has not changed.
+    </p>
+  )}
+  {!error && Astro.url.searchParams.get('publication') === 'publish' && (
+    <p class="notice" role="status">
+      Collection published.
+    </p>
+  )}
+  {!error && Astro.url.searchParams.get('publication') === 'withdraw' && (
+    <p class="notice" role="status">
+      Collection withdrawn. Its photographs stay in the library.
     </p>
   )}
   {available && (
@@ -352,6 +381,63 @@ if (repository && tags) {
           )}
           <button type="submit">Save collection draft</button>
         </form>
+        {savedRevision !== null && releaseVersion !== null && (
+          <section aria-labelledby="collection-publication">
+            <h3 id="collection-publication">Publication</h3>
+            {publishedRevision !== null && (
+              <p>
+                <a href={`/collections/${id}`}>Open published collection</a>
+              </p>
+            )}
+            {savedRevision !== publishedRevision &&
+              (values.name.trim() || values.notes.trim()) && (
+                <form method="post" action="/dashboard/collections">
+                  <input type="hidden" name="collectionId" value={id} />
+                  <input
+                    type="hidden"
+                    name="expectedRevision"
+                    value={savedRevision}
+                  />
+                  <input
+                    type="hidden"
+                    name="baseVersion"
+                    value={releaseVersion}
+                  />
+                  <input
+                    type="hidden"
+                    name="requestId"
+                    value={crypto.randomUUID()}
+                  />
+                  <button name="publication" value="publish">
+                    Publish saved collection
+                  </button>
+                </form>
+              )}
+            {publishedRevision !== null && (
+              <form method="post" action="/dashboard/collections">
+                <input type="hidden" name="collectionId" value={id} />
+                <input
+                  type="hidden"
+                  name="expectedRevision"
+                  value={publishedRevision}
+                />
+                <input
+                  type="hidden"
+                  name="baseVersion"
+                  value={releaseVersion}
+                />
+                <input
+                  type="hidden"
+                  name="requestId"
+                  value={crypto.randomUUID()}
+                />
+                <button name="publication" value="withdraw">
+                  Withdraw collection
+                </button>
+              </form>
+            )}
+          </section>
+        )}
       </section>
     </div>
   )}

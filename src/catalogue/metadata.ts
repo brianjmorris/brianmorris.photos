@@ -1,5 +1,5 @@
 import type { CatalogueDatabase } from './d1.ts';
-import { invalid } from './model.ts';
+import { CatalogueError, invalid } from './model.ts';
 import { placeChainSql, type PlaceDescription } from './place-snapshot.ts';
 import {
   coordinates,
@@ -546,15 +546,24 @@ export async function readDraftPhotoPlace(
   db: CatalogueDatabase,
   photoId: string,
   location: 'private' | 'public',
+  expectedRevision?: number,
 ): Promise<PlaceDescription[]> {
   validId(photoId);
   if (location !== 'private' && location !== 'public')
     invalid('Invalid location choice.');
   const row = await db
     .prepare(
-      `SELECT ${location}_place_json AS place_json FROM photo_metadata_drafts WHERE photo_id=?`,
+      `SELECT ${location}_place_json AS place_json FROM photo_metadata_drafts WHERE photo_id=?${expectedRevision === undefined ? '' : ' AND photo_revision=?'}`,
     )
-    .bind(photoId)
+    .bind(
+      photoId,
+      ...(expectedRevision === undefined ? [] : [expectedRevision]),
+    )
     .first<{ place_json: string | null }>();
+  if (!row && expectedRevision !== undefined)
+    throw new CatalogueError(
+      'conflict',
+      'Photo details changed. Load them again.',
+    );
   return row?.place_json ? JSON.parse(row.place_json) : [];
 }

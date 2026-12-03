@@ -13,7 +13,10 @@ if (!Astro.locals.owner)
     <a href="/dashboard/collections">Collections</a>
     <a href="/dashboard/photos">Photograph review</a>
     {env.CATALOGUE && env.DRAFT_PHOTOS && (
-      <a href="/dashboard/storage">Draft photo storage</a>
+      <>
+        <a href="/dashboard/publications">Published photographs</a>
+        <a href="/dashboard/storage">Draft photo storage</a>
+      </>
     )}
   </nav>
   <p>

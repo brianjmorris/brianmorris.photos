@@ -1,0 +1,12 @@
+---
+import PublishedFlow from '../../components/PublishedFlow.astro';
+import { publicFlowPage } from '../../flow/public-page.ts';
+
+const page = await publicFlowPage(Astro, {
+  kind: 'place',
+  id: Astro.params.id!,
+});
+if (page instanceof Response) return page;
+---
+
+<PublishedFlow {page} />

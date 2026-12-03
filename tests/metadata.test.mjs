@@ -6,6 +6,7 @@ import { PlaceRepository } from '../src/catalogue/places.ts';
 import { normalizeCapture } from '../src/catalogue/metadata.ts';
 import { offsetsAtLocalTime } from '../src/photo-review/time-zone.ts';
 import { jpegDateTags } from '../src/photo-review/jpeg-date-tags.ts';
+import { readPhotoExportMetadata } from '../src/authoring/photo-export-metadata.ts';
 import {
   captureDatesDisagree,
   embeddedDates,
@@ -745,6 +746,84 @@ describe('metadata, evidence, and places on local D1', () => {
         second.photoId,
       ).first(),
       null,
+    );
+  });
+
+  it('loads only curated JPEG export fields and approved named places from one draft revision', async () => {
+    const provenance = { kind: 'manual' };
+    const country = await places.create({
+      name: 'Canada',
+      kind: 'country',
+      provenance,
+    });
+    const province = await places.create({
+      name: 'Ontario',
+      kind: 'region',
+      parent: ref(country),
+      provenance,
+    });
+    const city = await places.create({
+      name: 'Toronto',
+      kind: 'city',
+      parent: ref(province),
+      provenance,
+    });
+    const photo = await catalogue.createPhoto();
+    const evidence = await sources.record(photo.photoId, evidenceInput());
+    const approved = {
+      title: 'Private filename may be used as a title',
+      caption: 'Sunlight over the harbour',
+      altText: 'A red boat by a pier',
+      keywords: ['harbour', 'light'],
+      rights: {
+        creators: ['Brian Morris', 'Zoë'],
+        creditLine: 'Brian Morris',
+        copyrightOwners: ['Rights owner'],
+        copyrightNotice: '© Rights owner',
+      },
+      capture: {
+        precision: 'second',
+        localDate: '2024-07-02',
+        localTime: '09:30:10',
+        subseconds: '041',
+        offsetMinutes: -240,
+        offsetSource: 'Owner confirmed',
+      },
+      sourceId: evidence.id,
+      privateLocation: {
+        place: ref(city),
+        point: { latitude: 43.6, longitude: -79.4 },
+      },
+    };
+    await catalogue.savePhotoMetadataDraft(photo.photoId, 1, approved);
+    const hidden = await readPhotoExportMetadata(catalogue, photo.photoId);
+    assert.equal(hidden.city, '');
+    await catalogue.savePhotoMetadataDraft(photo.photoId, 2, {
+      ...approved,
+      publicLocation: {
+        visibility: 'exact',
+        place: ref(city),
+        point: { latitude: 43.7, longitude: -79.6 },
+      },
+    });
+    const visible = await readPhotoExportMetadata(catalogue, photo.photoId);
+    assert.deepEqual(visible, {
+      creators: 'Brian Morris\nZoë',
+      credit: 'Brian Morris',
+      copyrightOwners: 'Rights owner',
+      copyrightNotice: '© Rights owner',
+      title: '',
+      caption: 'Sunlight over the harbour',
+      keywords: 'harbour\nlight',
+      place: '',
+      city: 'Toronto',
+      region: 'Ontario',
+      country: 'Canada',
+      captureDate: '2024-07-02T09:30:10.041-04:00',
+    });
+    await assert.rejects(
+      catalogue.getPhotoDraftPlace(photo.photoId, 'public', 2),
+      errorCode('conflict'),
     );
   });
 

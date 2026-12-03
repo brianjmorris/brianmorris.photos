@@ -1,0 +1,29 @@
+---
+import { env } from 'cloudflare:workers';
+import { CollectionRepository } from '../../catalogue/collections.ts';
+import { publicationHeaders } from '../../catalogue/live-photos.ts';
+import { browseId } from '../../discovery/published.ts';
+import { browseFailure } from '../../flow/public-page.ts';
+import { scopePath } from '../../flow/view.ts';
+
+const { id } = Astro.params;
+if (!env.CATALOGUE || !id || !browseId(id)) return browseFailure(404);
+try {
+  const collection = await new CollectionRepository(env.CATALOGUE).getPublished(
+    id,
+  );
+  if (!collection) return browseFailure(404);
+  const path = scopePath({ kind: 'tags', ids: [...collection.tagIds].sort() });
+  const query = new URLSearchParams(path.split('?')[1]);
+  for (const name of ['photo', 'cursor', 'from']) {
+    const value = Astro.url.searchParams.get(name);
+    if (value !== null) query.set(name, value);
+  }
+  return new Response(null, {
+    status: 307,
+    headers: { ...publicationHeaders(), Location: '/explore?' + query },
+  });
+} catch {
+  return browseFailure(503);
+}
+---

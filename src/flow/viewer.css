@@ -1,0 +1,464 @@
+.flow-page {
+  --paper: #f5f4ef;
+  --ink: #29302b;
+  --muted: #596456;
+  --line: #dce0d5;
+  --accent: #4e683e;
+  --stage-height: clamp(16rem, 66svh, 44rem);
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    0.875rem / 1.55 system-ui,
+    sans-serif;
+  color-scheme: light;
+}
+
+.flow-page body {
+  margin: 0;
+}
+
+.flow-page *,
+.flow-page *::before,
+.flow-page *::after {
+  box-sizing: border-box;
+}
+
+.flow-page a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.flow-page button {
+  font: inherit;
+}
+
+.flow-page :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.flow-announcement,
+.flow-skip:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.flow-skip:focus {
+  position: absolute;
+  z-index: 1;
+  inset: 1rem auto auto 1rem;
+  background: var(--paper);
+  padding: 0.75rem;
+}
+
+.flow-header,
+.flow-main {
+  width: min(calc(100% - 5rem), 77.5rem);
+  margin-inline: auto;
+}
+
+.flow-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 1.5rem;
+  min-height: 6rem;
+}
+
+.flow-wordmark {
+  font:
+    1.65rem / 1 Georgia,
+    serif;
+  letter-spacing: -0.045em;
+}
+
+.flow-wordmark span {
+  display: block;
+  margin-top: 0.45rem;
+  color: var(--muted);
+  font:
+    0.6rem / 1.3 system-ui,
+    sans-serif;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+}
+
+.flow-preview-label,
+.flow-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.flow-preview-label:hover,
+.flow-footer a:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.flow-figure {
+  margin: 0;
+}
+
+.flow-hero {
+  position: relative;
+  display: block;
+  height: var(--stage-height);
+  overflow: hidden;
+  border-radius: 3px;
+  background: #e7ebe2;
+  cursor: zoom-in;
+  touch-action: pan-y pinch-zoom;
+}
+
+.flow-hero img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.flow-enlarge {
+  position: absolute;
+  inset: auto 0.85rem 0.85rem auto;
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  place-items: center;
+  border-radius: 50%;
+  background: #17251ee0;
+  color: white;
+  font-size: 1.25rem;
+  pointer-events: none;
+}
+
+.flow-caption {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+.flow-caption h1,
+.flow-notes h2 {
+  margin: 0;
+  font:
+    400 clamp(1.6rem, 3.7vw, 2.45rem) / 1.12 Georgia,
+    serif;
+  letter-spacing: -0.035em;
+}
+
+.flow-description {
+  margin: 0.4rem 0 0;
+}
+
+.flow-place {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.flow-place a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.flow-rights {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.flow-controls {
+  display: flex;
+  align-items: center;
+  flex: none;
+  color: var(--accent);
+}
+
+.flow-controls a {
+  display: grid;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 1.25rem;
+}
+
+.flow-controls a:hover {
+  background: #e6ebdf;
+}
+
+.flow-controls a[aria-disabled] {
+  color: var(--muted);
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.flow-counter {
+  min-width: 2.5rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.flow-tags,
+.flow-film {
+  display: flex;
+  list-style: none;
+  padding: 0;
+}
+
+.flow-tags {
+  flex-wrap: wrap;
+  gap: 0 0.9rem;
+  margin: 0;
+}
+
+.flow-page [hidden] {
+  display: none;
+}
+
+.flow-tags a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2.75rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.flow-tags a[aria-current],
+.flow-tags a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.26em;
+}
+
+.flow-tags a::after {
+  content: '↗' / '';
+}
+
+.flow-status {
+  margin: 0;
+  color: var(--muted);
+}
+
+.flow-retry {
+  min-height: 2.75rem;
+  border: 1px solid var(--line);
+  margin-top: 0.35rem;
+  padding-inline: 0.75rem;
+  background: var(--paper);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.flow-film {
+  position: relative;
+  gap: 0.55rem;
+  margin: 0.2rem 0 0;
+  padding: 0.35rem 0.4rem 0.7rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: #a5b29b transparent;
+}
+
+.flow-film li {
+  flex: 0 0 5.5rem;
+  scroll-snap-align: center;
+}
+
+.flow-film a {
+  display: block;
+  border: 2px solid transparent;
+  border-radius: 3px;
+  opacity: 0.68;
+  transition: opacity 140ms ease;
+}
+
+.flow-film a:hover,
+.flow-film a:focus-visible,
+.flow-film a[aria-current] {
+  opacity: 1;
+}
+
+.flow-film a[aria-current] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px #d8e4ce;
+}
+
+.flow-film img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 1px;
+  background: #e7ebe2;
+}
+
+.flow-notes {
+  max-width: 33rem;
+  margin: clamp(3.5rem, 8vw, 7rem) auto;
+  text-align: center;
+}
+
+.flow-notes p {
+  margin: 0.8rem 0 0;
+  color: var(--muted);
+  font:
+    1.125rem / 1.7 Georgia,
+    serif;
+}
+
+.flow-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  border-top: 1px solid var(--line);
+  padding-block: 0.6rem 1.2rem;
+}
+
+.flow-related {
+  display: grid;
+  gap: 1.25rem;
+  margin-block: 3.5rem;
+}
+
+.flow-related h2,
+.flow-related h3 {
+  margin: 0;
+  font:
+    400 1.5rem / 1.2 Georgia,
+    serif;
+}
+
+.flow-related h3 {
+  font-size: 1.15rem;
+}
+
+.flow-related h3 a {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  text-decoration: underline;
+  text-underline-offset: 0.24em;
+}
+
+.flow-related-list {
+  display: grid;
+  gap: 1rem 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.flow-related ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flow-related img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 3px;
+}
+
+.flow-dialog {
+  width: min(94vw, 77.5rem);
+  max-height: 94svh;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: #152019;
+  color: white;
+}
+
+.flow-dialog::backdrop {
+  background: #0f1714e6;
+}
+
+.flow-dialog button {
+  position: absolute;
+  inset: 0.65rem 0.65rem auto auto;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 0;
+  border-radius: 50%;
+  background: #152019e6;
+  color: white;
+  font-size: 1.5rem;
+  cursor: pointer;
+}
+
+.flow-dialog button:focus-visible {
+  outline-color: white;
+}
+
+.flow-dialog-image {
+  display: grid;
+  min-height: 8rem;
+  place-items: center;
+}
+
+.flow-dialog-image img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 84svh;
+  object-fit: contain;
+}
+
+.flow-dialog p {
+  margin: 0;
+  padding: 0.7rem 1rem;
+  text-align: center;
+}
+
+@media (max-width: 42rem) {
+  .flow-page {
+    --stage-height: clamp(15rem, min(49svh, (100vw - 2rem) * 0.82), 31rem);
+  }
+
+  .flow-header,
+  .flow-main {
+    width: calc(100% - 2rem);
+  }
+
+  .flow-header {
+    min-height: 4.75rem;
+    padding-block: 0.75rem;
+  }
+
+  .flow-caption {
+    display: grid;
+    gap: 0;
+    margin-top: 1rem;
+  }
+
+  .flow-controls {
+    justify-self: end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-film a {
+    transition: none;
+  }
+}

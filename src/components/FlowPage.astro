@@ -1,0 +1,219 @@
+---
+import {
+  filmWindow,
+  flowStepHref,
+  isSelectedTag,
+  photoHref,
+  photoSources,
+  tagScope,
+  type FlowState,
+} from '../flow/view.ts';
+import '../flow/viewer.css';
+import PublicHead from './PublicHead.astro';
+import RelatedCollections from './RelatedCollections.astro';
+import type { RelatedCollection } from '../flow/view.ts';
+import type { PageMetadata } from '../discovery/page-metadata.ts';
+
+interface Props {
+  state: FlowState;
+  name: string;
+  notes: string;
+  metadata?: PageMetadata;
+  related?: RelatedCollection[];
+}
+const { state, name, notes, metadata, related = [] } = Astro.props;
+const { scope, photos, index, boundaries } = state;
+const sample = scope.kind === 'sample';
+const photo = photos[index];
+const hero = photoSources(photo);
+const full = photo.images.at(-1)!;
+const { start, end } = filmWindow(photos.length, index);
+const wholeCollection = !boundaries.previous && !boundaries.next;
+const previous = flowStepHref(state, index, -1);
+const next = flowStepHref(state, index, 1);
+---
+
+<!doctype html>
+<html lang="en" class="flow-page">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {metadata ? (
+      <PublicHead {metadata} />
+    ) : (
+      <Fragment>
+        <meta name="robots" content="noindex, nofollow" />
+        <meta
+          name="description"
+          content="A preview of the Flow photography viewer using sample photographs."
+        />
+        <title>{name} · Brian Morris Photography</title>
+      </Fragment>
+    )}
+  </head>
+  <body>
+    <a class="flow-skip" href="#photograph">
+      Skip to photograph
+    </a>
+    <header class="flow-header">
+      <a class="flow-wordmark" href={sample ? '/flow' : '/'}>
+        Brian Morris
+        <span>Photography</span>
+      </a>
+      {sample && (
+        <a class="flow-preview-label" href="#sample-source">
+          Sample photographs
+        </a>
+      )}
+    </header>
+    <main class="flow-main" id="photograph" data-flow={JSON.stringify(state)}>
+      <figure class="flow-figure" aria-label="Photograph viewer">
+        <a
+          class="flow-hero"
+          data-hero
+          href={full.src}
+          aria-label="Enlarge photograph"
+          draggable="false"
+        >
+          <img
+            {...hero}
+            alt={photo.alt}
+            loading="eager"
+            fetchpriority="high"
+            decoding="async"
+            draggable="false"
+          />
+          <span class="flow-enlarge" aria-hidden="true">
+            ⤢
+          </span>
+        </a>
+        <figcaption class="flow-caption">
+          <div>
+            <h1 data-title>{photo.title}</h1>
+            <p class="flow-description" data-caption hidden={!photo.caption}>
+              {photo.caption}
+            </p>
+            <p class="flow-place" data-place hidden={!photo.place}>
+              {sample
+                ? photo.place
+                : photo.places?.map(({ id, name }, i) => (
+                    <>
+                      {i > 0 && ', '}
+                      <a href={photoHref({ kind: 'place', id }, photo.id)}>
+                        {name}
+                      </a>
+                    </>
+                  ))}
+            </p>
+            <ul
+              class="flow-tags"
+              aria-label="Photograph tags"
+              data-tags
+              hidden={!photo.tags.length}
+            >
+              {photo.tags.map(({ id, name }) => (
+                <li>
+                  <a
+                    href={photoHref(tagScope(scope, id), photo.id)}
+                    aria-current={isSelectedTag(scope, id) ? 'true' : undefined}
+                  >
+                    {name}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <nav class="flow-controls" aria-label="Photograph navigation">
+            <a
+              data-step="-1"
+              href={previous ?? undefined}
+              aria-disabled={previous ? undefined : 'true'}
+              aria-label="Previous photograph"
+            >
+              <span aria-hidden="true">←</span>
+            </a>
+            <span class="flow-counter" data-counter hidden={!wholeCollection}>
+              {index + 1} / {photos.length}
+            </span>
+            <a
+              data-step="1"
+              href={next ?? undefined}
+              aria-disabled={next ? undefined : 'true'}
+              aria-label="Next photograph"
+            >
+              <span aria-hidden="true">→</span>
+            </a>
+          </nav>
+        </figcaption>
+      </figure>
+      <p class="flow-status" role="status" data-status></p>
+      <button class="flow-retry" type="button" data-retry hidden>
+        Retry photograph
+      </button>
+      <nav aria-label={`${name} thumbnails`}>
+        <ul class="flow-film" data-film>
+          {photos.slice(start, end).map((item) => (
+            <li>
+              <a
+                href={photoHref(scope, item.id)}
+                data-photo={item.id}
+                aria-label={item.title}
+                aria-current={item.id === photo.id ? 'true' : undefined}
+              >
+                <img
+                  {...item.thumbnail}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      {scope.kind !== 'all' && (
+        <section class="flow-notes" aria-labelledby="collection-name">
+          <h2 id="collection-name">{name}</h2>
+          {notes && <p>{notes}</p>}
+        </section>
+      )}
+      {!sample && <RelatedCollections items={related} photoId={photo.id} />}
+      <footer class="flow-footer" id="sample-source">
+        <a href="/">Brian Morris Photography</a>
+        {sample ? (
+          <a data-source href={photo.source}>
+            Sample photo on Unsplash ↗
+          </a>
+        ) : (
+          <p class="flow-rights" data-rights>
+            {[photo.credit, photo.copyright].filter(Boolean).join(' · ')}
+          </p>
+        )}
+      </footer>
+
+      <dialog
+        class="flow-dialog"
+        aria-labelledby="enlarged-photo-title"
+        data-dialog
+      >
+        <form method="dialog">
+          <button
+            type="submit"
+            aria-label="Close enlarged photograph"
+            autofocus
+          >
+            ×
+          </button>
+        </form>
+        <div class="flow-dialog-image" data-dialog-image></div>
+        <p id="enlarged-photo-title" data-dialog-title></p>
+      </dialog>
+    </main>
+    <script>
+      import { initializeFlow } from '../flow/viewer.ts';
+
+      const viewer = document.querySelector<HTMLElement>('[data-flow]');
+      if (viewer) initializeFlow(viewer);
+    </script>
+  </body>
+</html>

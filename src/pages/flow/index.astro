@@ -1,0 +1,21 @@
+---
+import FlowPage from '../../components/FlowPage.astro';
+import { sampleView } from '../../flow/fixtures.ts';
+
+const { tag, photos, index } = sampleView(
+  Astro.url.searchParams.get('tag'),
+  Astro.url.searchParams.get('photo'),
+);
+Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+---
+
+<FlowPage
+  name={tag.name}
+  notes={tag.notes}
+  state={{
+    scope: { kind: 'sample', id: tag.id },
+    photos,
+    index,
+    boundaries: { previous: null, next: null },
+  }}
+/>
