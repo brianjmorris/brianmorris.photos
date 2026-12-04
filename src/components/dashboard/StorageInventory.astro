@@ -1,0 +1,286 @@
+---
+import { storageCategories } from '../../catalogue/storage-inventory.ts';
+
+const rows: Record<(typeof storageCategories)[number], [string, string]> = {
+  draftSources: [
+    'Draft source JPEGs',
+    'Kept until the photo is saved as Ready, the source is removed, or the draft is discarded.',
+  ],
+  draftPreviews: ['Draft thumbnails', 'Kept with the draft source.'],
+  pendingUploads: [
+    'Pending uploads',
+    'An unfinished draft upload can be retried within its 24-hour reservation.',
+  ],
+  pendingRemoval: [
+    'Files pending removal',
+    'Waiting for the photo action or cleanup to confirm removal. In-flight writes may delay removal.',
+  ],
+  ready: [
+    'Ready image sets',
+    'Verified watermarked JPEGs kept for editing and publishing. No automatic expiry.',
+  ],
+  published: [
+    'Published image sets',
+    'Watermarked JPEGs currently served on the site. A stored file shared with Ready is counted here once.',
+  ],
+  staged: [
+    'Staged image sets',
+    'JPEGs stored during processing or publication preparation. Retiring the draft source removes abandoned files from the Ready workflow. Older previews have no automatic expiry.',
+  ],
+  retained: [
+    'Recovery image sets',
+    'Superseded or withdrawn releases kept for recovery. No automatic expiry.',
+  ],
+  manifests: [
+    'Release manifests',
+    'Publication and recovery records. No automatic expiry.',
+  ],
+  rootJpegs: ['Bucket-root JPEGs', 'Purpose and retention are unconfirmed.'],
+  unaccounted: [
+    'Other unaccounted objects',
+    'No matching catalogue entry or confirmed retention rule.',
+  ],
+};
+---
+
+<section
+  class="panel storage-inventory"
+  aria-labelledby="storage-inventory-title"
+>
+  <h2 id="storage-inventory-title">Storage usage</h2>
+  <div class="inventory-actions">
+    <button type="button" data-measure-storage hidden>
+      Measure storage
+    </button>
+    <button type="button" data-stop-measurement hidden>
+      Stop measurement
+    </button>
+    <p role="status" class="hint" data-storage-progress>
+      Measure to see current totals.
+    </p>
+  </div>
+  <noscript>
+    <p>Enable JavaScript to measure storage.</p>
+  </noscript>
+  <div class="table-wrap">
+    <table>
+      <caption>Cloudflare R2 objects</caption>
+      <thead>
+        <tr>
+          <th scope="col">Category</th>
+          <th scope="col">Objects</th>
+          <th scope="col">Size</th>
+          <th scope="col">Retention</th>
+        </tr>
+      </thead>
+      <tbody>
+        {storageCategories.map((category) => (
+          <tr data-storage-category={category}>
+            <th scope="row">{rows[category][0]}</th>
+            <td data-object-count>—</td>
+            <td data-object-size>—</td>
+            <td>{rows[category][1]}</td>
+          </tr>
+        ))}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th scope="row">R2 total</th>
+          <td data-total-count>—</td>
+          <td data-total-size>—</td>
+          <td></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  <dl class="catalogue-size">
+    <div>
+      <dt>Cloudflare D1 catalogue</dt>
+      <dd>
+        <span data-database-size>—</span>. Stores photo records, metadata and
+        search indexes.
+      </dd>
+    </div>
+    <div>
+      <dt>D1 Time Travel</dt>
+      <dd>
+        Cloudflare manages recovery history for up to 7 days on Free or 30 days
+        on Paid. The catalogue size covers the current database.
+      </dd>
+    </div>
+  </dl>
+  <p class="hint">
+    R2 totals count stored objects and their sizes as they are listed. This scan
+    can span changes made during measurement.
+  </p>
+</section>
+
+<script>
+  import {
+    emptyStorageTotals,
+    storageCategories,
+    type StorageInventoryPage,
+  } from '../../catalogue/storage-inventory.ts';
+
+  const panel = document.querySelector('.storage-inventory');
+  const measure = panel?.querySelector<HTMLButtonElement>(
+    '[data-measure-storage]',
+  );
+  const stop = panel?.querySelector<HTMLButtonElement>(
+    '[data-stop-measurement]',
+  );
+  const status = panel?.querySelector('[data-storage-progress]');
+  const number = new Intl.NumberFormat('en-CA');
+  const fraction = new Intl.NumberFormat('en-CA', { maximumFractionDigits: 1 });
+  const time = new Intl.DateTimeFormat('en-CA', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+    timeZone: 'America/Toronto',
+  });
+  let measurement: AbortController | undefined;
+  let measuredAt = '';
+
+  function size(bytes: number) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let index = 0;
+    let value = bytes;
+    while (value >= 1024 && index < units.length - 1) {
+      value /= 1024;
+      index++;
+    }
+    return fraction.format(value) + ' ' + units[index];
+  }
+
+  function showSize(cell: Element, bytes: number) {
+    cell.textContent = size(bytes);
+    cell.setAttribute('title', number.format(bytes) + ' bytes');
+  }
+
+  if (panel && measure && stop && status) {
+    measure.hidden = false;
+    stop.addEventListener('click', () => measurement?.abort());
+    measure.addEventListener('click', async () => {
+      if (measurement) return;
+      const task = new AbortController();
+      measurement = task;
+      measure.disabled = true;
+      stop.hidden = false;
+      status.textContent = 'Measuring storage…';
+      const totals = emptyStorageTotals();
+      let databaseBytes: number | null = null;
+      let scanned = 0;
+      let bytes = 0;
+      let cursor: string | null = null;
+      const seen = new Set<string>();
+      try {
+        do {
+          const url = new URL('/api/owner/storage/inventory', location.origin);
+          if (cursor) url.searchParams.set('cursor', cursor);
+          const response = await fetch(url, {
+            signal: task.signal,
+            cache: 'no-store',
+            redirect: 'error',
+          });
+          if (!response.ok) throw new Error('Storage inventory unavailable.');
+          const page: StorageInventoryPage = await response.json();
+          databaseBytes ??= page.databaseBytes;
+          for (const category of storageCategories) {
+            const usage = page.totals[category];
+            totals[category].objects += usage.objects;
+            totals[category].bytes += usage.bytes;
+            scanned += usage.objects;
+            bytes += usage.bytes;
+          }
+          cursor = page.nextCursor;
+          if (cursor) {
+            if (seen.has(cursor))
+              throw new Error('Storage inventory cursor repeated.');
+            seen.add(cursor);
+            status.textContent =
+              'Measured ' + number.format(scanned) + ' objects so far…';
+          }
+        } while (cursor);
+        for (const category of storageCategories) {
+          const row = panel.querySelector(
+            '[data-storage-category="' + category + '"]',
+          )!;
+          row.querySelector('[data-object-count]')!.textContent = number.format(
+            totals[category].objects,
+          );
+          showSize(
+            row.querySelector('[data-object-size]')!,
+            totals[category].bytes,
+          );
+        }
+        panel.querySelector('[data-total-count]')!.textContent =
+          number.format(scanned);
+        showSize(panel.querySelector('[data-total-size]')!, bytes);
+        const database = panel.querySelector('[data-database-size]')!;
+        if (databaseBytes === null) database.textContent = 'Size unavailable';
+        else showSize(database, databaseBytes);
+        measuredAt = 'Last measured ' + time.format(new Date()) + ' ET.';
+        status.textContent = measuredAt;
+        measure.textContent = 'Measure again';
+      } catch {
+        const message = task.signal.aborted
+          ? 'Measurement stopped.'
+          : 'Measurement could not finish. Try again.';
+        status.textContent = measuredAt ? message + ' ' + measuredAt : message;
+      } finally {
+        stop.hidden = true;
+        measure.disabled = false;
+        measurement = undefined;
+      }
+    });
+  }
+</script>
+
+<style>
+  .inventory-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+  }
+  .table-wrap {
+    overflow-x: auto;
+    margin-block: 0.75rem 1.25rem;
+  }
+  table {
+    width: 100%;
+    font-size: 0.9rem;
+    border-collapse: collapse;
+    text-align: left;
+  }
+  caption {
+    text-align: left;
+    font-weight: 650;
+    margin-block-end: 0.4rem;
+  }
+  th,
+  td {
+    border-bottom: 1px solid #d8dfd4;
+    padding: 0.5rem 0.55rem;
+    vertical-align: top;
+  }
+  th:nth-child(2),
+  td:nth-child(2),
+  th:nth-child(3),
+  td:nth-child(3) {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  tfoot {
+    font-weight: 700;
+  }
+  .catalogue-size div + div {
+    margin-top: 0.65rem;
+  }
+  .catalogue-size dt {
+    font-weight: 600;
+  }
+  .catalogue-size dd {
+    margin: 0.2rem 0 0;
+  }
+</style>

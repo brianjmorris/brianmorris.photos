@@ -562,6 +562,8 @@ export async function verifyPhotoPublication(
       body: JSON.stringify(body),
     });
   const readyStatus = async () => (await send(readyPath)).json();
+  const storageTotals = async () =>
+    (await (await send('/api/owner/storage/inventory')).json()).totals;
   const processPlan = {
     action: 'prepare-processing',
     baseVersion: (await readyStatus()).baseVersion,
@@ -621,6 +623,8 @@ export async function verifyPhotoPublication(
     /removal is pending/,
   );
   assert.equal((await readyStatus()).sourceRemovalPending, true);
+  const removalTotals = await storageTotals();
+  assert.equal(removalTotals.ready.bytes, variant.bytes);
   assert.equal((await send(ownerPhoto + '/attachment')).status, 404);
   assert(await bucket.head(sourceKey));
   assert(await bucket.head(sourceKey + '/thumbnail'));
@@ -641,6 +645,18 @@ export async function verifyPhotoPublication(
   assert.equal(await bucket.head(sourceKey), null);
   assert.equal(await bucket.head(sourceKey + '/thumbnail'), null);
   assert.equal(await bucket.head(abandonedKey), null);
+  const cleanedTotals = await storageTotals();
+  assert.equal(
+    cleanedTotals.pendingRemoval.objects,
+    removalTotals.pendingRemoval.objects - 3,
+  );
+  assert.equal(
+    cleanedTotals.pendingRemoval.bytes,
+    removalTotals.pendingRemoval.bytes -
+      readySource.length -
+      cleanJpeg.length -
+      variant.bytes,
+  );
   assert.equal((await writeAbandoned()).status, 409);
   assert.equal((await attachSource()).status, 409);
   await assert.rejects(
@@ -674,6 +690,12 @@ export async function verifyPhotoPublication(
   const readyPublished = await readyAction(publishReady);
   assert.equal(readyPublished.status, 200, await readyPublished.clone().text());
   const release = await readyPublished.json();
+  const publishedTotals = await storageTotals();
+  assert.equal(publishedTotals.ready.bytes, 0);
+  assert.equal(
+    publishedTotals.published.bytes,
+    cleanedTotals.published.bytes + variant.bytes,
+  );
   assert.equal((await readyAction(publishReady)).status, 200);
   const publiclyReady = await publicGet(
     publicationAssetPath(ingest.photoId, release.version, variant.sha256),

@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { runDraftPhotoCleanup } from '../../authoring/photo-attachments.ts';
 import { DraftAttachmentRepository } from '../../catalogue/draft-attachments.ts';
 import EditorLayout from '../../components/dashboard/EditorLayout.astro';
+import StorageInventory from '../../components/dashboard/StorageInventory.astro';
 
 if (!Astro.locals.owner)
   return new Response('Sign-in required.', { status: 403 });
@@ -47,7 +48,8 @@ const dateTime = new Intl.DateTimeFormat('en-CA', {
 });
 ---
 
-<EditorLayout title="Draft photo storage">
+<EditorLayout title="Photo storage">
+  {database && bucket && <StorageInventory />}
   {error && (
     <p class="notice error" role="alert">
       {error}

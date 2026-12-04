@@ -5,7 +5,10 @@ import { CatalogueError } from './model.ts';
 export interface CatalogueStatement {
   bind(...values: (string | number | null)[]): CatalogueStatement;
   first<T = Record<string, unknown>>(): Promise<T | null>;
-  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  all<T = Record<string, unknown>>(): Promise<{
+    results: T[];
+    meta?: { size_after?: number };
+  }>;
   run(): Promise<unknown>;
 }
 

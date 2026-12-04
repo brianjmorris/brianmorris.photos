@@ -8,6 +8,7 @@ import {
 import { CatalogueError, invalid } from '../catalogue/model.ts';
 import { publicationAssetKey } from '../catalogue/live-photos.ts';
 import { CatalogueRepository } from '../catalogue/repository.ts';
+import type { InventoryBucket } from '../catalogue/storage-inventory.ts';
 import { INPUT_LIMITS, inspectJpeg } from '../photo-review/jpeg-input.ts';
 import { collectionError, CollectionRequestError } from './collections.ts';
 
@@ -16,7 +17,7 @@ interface StoredJpeg {
   checksums: { sha256?: ArrayBuffer };
 }
 
-export interface DraftPhotoBucket {
+export interface DraftPhotoBucket extends InventoryBucket {
   head(key: string): Promise<StoredJpeg | null>;
   get(
     key: string,
@@ -32,11 +33,6 @@ export interface DraftPhotoBucket {
     },
   ): Promise<StoredJpeg | null>;
   delete(keys: string[]): Promise<void>;
-  list(options: { prefix: string; limit: number; cursor?: string }): Promise<
-    {
-      objects: { key: string }[];
-    } & ({ truncated: false } | { truncated: true; cursor: string })
-  >;
 }
 
 declare const FixedLengthStream: new (
