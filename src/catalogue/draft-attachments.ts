@@ -122,6 +122,29 @@ export class DraftAttachmentRepository {
     ).first<{ id: string }>();
   }
 
+  async startWrite(attachmentId: string, now: number) {
+    const id = crypto.randomUUID();
+    const started = await this.statement(
+      `INSERT INTO photo_draft_attachment_writes (attachment_id, id, expires_at)
+       SELECT id, ?2, ?3 FROM photo_draft_attachments
+       WHERE id=?1 AND (state='attached' OR (state='pending' AND expires_at>?4))
+       RETURNING id`,
+      attachmentId,
+      id,
+      now + pendingLifetime,
+      now,
+    ).first<{ id: string }>();
+    return started?.id;
+  }
+
+  async finishWrite(attachmentId: string, id: string) {
+    await this.statement(
+      'DELETE FROM photo_draft_attachment_writes WHERE attachment_id=? AND id=?',
+      attachmentId,
+      id,
+    ).run();
+  }
+
   async retireExpired(now: number) {
     await this.statement(
       `UPDATE photo_draft_attachments SET state='retired'
@@ -131,12 +154,26 @@ export class DraftAttachmentRepository {
     ).run();
   }
 
-  async retiredIds() {
+  async retiredIds(photoId?: string) {
     const { results } = await this.statement(
-      `SELECT id FROM photo_draft_attachments
-       WHERE state='retired' ORDER BY expires_at, id LIMIT 32`,
+      `SELECT id FROM photo_draft_attachments a
+       WHERE state='retired' ${photoId === undefined ? '' : 'AND photo_id=?2'}
+         AND NOT EXISTS (SELECT 1 FROM photo_draft_attachment_writes w
+           WHERE w.attachment_id=a.id AND w.expires_at>?1)
+       ORDER BY expires_at, id LIMIT 32`,
+      Date.now(),
+      ...(photoId === undefined ? [] : [photoId]),
     ).all<{ id: string }>();
     return results.map(({ id }) => id);
+  }
+
+  async hasRetired(photoId: string) {
+    return Boolean(
+      await this.statement(
+        "SELECT 1 FROM photo_draft_attachments WHERE photo_id=? AND state='retired' LIMIT 1",
+        photoId,
+      ).first(),
+    );
   }
 
   async forgetRetired(ids: string[]) {
@@ -149,9 +186,11 @@ export class DraftAttachmentRepository {
 
   async liveIds(ids: string[]) {
     const { results } = await this.statement(
-      `SELECT id FROM photo_draft_attachments WHERE ${active}
-       AND id IN (SELECT value FROM json_each(?))`,
+      `SELECT id FROM photo_draft_attachments a WHERE id IN (SELECT value FROM json_each(?))
+       AND (${active} OR EXISTS (SELECT 1 FROM photo_draft_attachment_writes w
+         WHERE w.attachment_id=a.id AND w.expires_at>?))`,
       JSON.stringify(ids),
+      Date.now(),
     ).all<{ id: string }>();
     return new Set(results.map(({ id }) => id));
   }

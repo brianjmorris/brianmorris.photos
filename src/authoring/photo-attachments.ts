@@ -6,8 +6,9 @@ import {
   type DraftCleanupTrigger,
 } from '../catalogue/draft-attachments.ts';
 import { CatalogueError, invalid } from '../catalogue/model.ts';
+import { CatalogueRepository } from '../catalogue/repository.ts';
 import { INPUT_LIMITS, inspectJpeg } from '../photo-review/jpeg-input.ts';
-import { collectionError } from './collections.ts';
+import { collectionError, CollectionRequestError } from './collections.ts';
 
 interface StoredJpeg {
   size: number;
@@ -49,6 +50,24 @@ const thumbnailLimit = 256 * 1024;
 
 function thumbnailKey(id: string) {
   return `${key(id)}/thumbnail`;
+}
+
+async function writeAttachment<T>(
+  repository: DraftAttachmentRepository,
+  attachmentId: string,
+  write: () => Promise<T>,
+) {
+  const writeId = await repository.startWrite(attachmentId, Date.now());
+  if (!writeId)
+    throw new CatalogueError(
+      'conflict',
+      'The attachment was removed or expired.',
+    );
+  try {
+    return await write();
+  } finally {
+    await repository.finishWrite(attachmentId, writeId);
+  }
 }
 
 async function boundedThumbnail(request: Request) {
@@ -99,13 +118,15 @@ export async function writeDraftThumbnail(
     throw new CatalogueError('conflict', 'The attached JPEG has changed.');
   const bytes = await boundedThumbnail(request);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  await bucket.put(thumbnailKey(attachment.id), bytes, {
-    onlyIf: { etagDoesNotMatch: '*' },
-    sha256: Array.from(digest, (byte) =>
-      byte.toString(16).padStart(2, '0'),
-    ).join(''),
-    httpMetadata: { contentType: 'image/jpeg' },
-  });
+  await writeAttachment(repository, attachment.id, () =>
+    bucket.put(thumbnailKey(attachment.id), bytes, {
+      onlyIf: { etagDoesNotMatch: '*' },
+      sha256: Array.from(digest, (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join(''),
+      httpMetadata: { contentType: 'image/jpeg' },
+    }),
+  );
   return new Response(null, { status: 204 });
 }
 
@@ -321,8 +342,12 @@ export async function writeDraftPhoto(
       );
     return attachmentStatus('attached');
   }
-  if (!object && upload)
-    object = await storeJpeg(bucket, attachment, upload.body);
+  if (!object && upload) {
+    const pending = attachment;
+    object = await writeAttachment(repository, pending.id, () =>
+      storeJpeg(bucket, pending, upload.body),
+    );
+  }
   if (!object)
     throw new CatalogueError(
       'conflict',
@@ -368,16 +393,60 @@ export async function removeDraftPhoto(
   bucket: DraftPhotoBucket,
   photoId: string,
 ) {
-  const retired = await repository.retire(photoId);
-  if (retired) {
-    try {
-      await bucket.delete([key(retired.id), thumbnailKey(retired.id)]);
-      await repository.forgetRetired([retired.id]);
-    } catch {
-      // Revocation has committed. The retired row remains available for cleanup.
-    }
+  await repository.retire(photoId);
+  try {
+    await removeRetiredDraftFiles(repository, bucket, photoId);
+  } catch {
+    // The attachment is no longer available. Retired files stay eligible for cleanup.
   }
   return attachmentStatus('none');
+}
+
+async function removeRetiredDraftFiles(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  photoId: string,
+) {
+  try {
+    const retired = await repository.retiredIds(photoId);
+    if (retired.length) {
+      const keys = retired.flatMap((id) => [key(id), thumbnailKey(id)]);
+      await bucket.delete(keys);
+      const objects = await Promise.all(keys.map((key) => bucket.head(key)));
+      if (objects.some((object) => object !== null))
+        throw new Error('A retired draft file is still stored.');
+      await repository.forgetRetired(retired);
+    }
+    if (!(await repository.hasRetired(photoId))) return;
+  } catch {
+    // Preserve the retired rows until deletion can be confirmed.
+  }
+  throw new CollectionRequestError(
+    503,
+    'Draft file removal is pending. Retry in Manage Photos.',
+  );
+}
+
+export async function discardDraftPhoto(
+  db: CatalogueDatabase | undefined,
+  bucket: DraftPhotoBucket | undefined,
+  photoId: string,
+  expectedRevision: number,
+) {
+  if (!db || !bucket)
+    throw new CollectionRequestError(
+      503,
+      'Private photo storage is unavailable. Try again.',
+    );
+  await new CatalogueRepository(db).discardPhotoDraft(
+    photoId,
+    expectedRevision,
+  );
+  await removeRetiredDraftFiles(
+    new DraftAttachmentRepository(db),
+    bucket,
+    photoId,
+  );
 }
 
 export async function cleanDraftPhotos(

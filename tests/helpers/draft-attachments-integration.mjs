@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { runDraftPhotoCleanup } from '../../src/authoring/photo-attachments.ts';
+import {
+  discardDraftPhoto,
+  runDraftPhotoCleanup,
+} from '../../src/authoring/photo-attachments.ts';
 import { DraftAttachmentRepository } from '../../src/catalogue/draft-attachments.ts';
 import { CatalogueRepository } from '../../src/catalogue/repository.ts';
 
@@ -442,6 +445,24 @@ export async function verifyDraftAttachments(
   assert.equal((await discard(photoId, 3)).status, 409);
   assert.equal((await getDraft(photoId)).title, 'Unpublished draft edits');
   assert.equal((await send(url(photoId))).status, 200);
+  await bucket.put(`${recoverKey}/thumbnail`, baseJpeg);
+  await assert.rejects(
+    discardDraftPhoto(
+      db,
+      {
+        delete: async () => {
+          throw new Error('R2 unavailable');
+        },
+      },
+      photoId,
+      4,
+    ),
+    { status: 503, message: /removal is pending/ },
+  );
+  assert(await bucket.head(recoverKey));
+  assert(await bucket.head(`${recoverKey}/thumbnail`));
+  assert.equal(await getDraft(photoId), undefined);
+  assert.equal((await send(url(photoId))).status, 404);
   const discarded = await discard(photoId, 4);
   assert.equal(discarded.status, 200, await discarded.text());
   assertPrivate(discarded);
@@ -465,9 +486,8 @@ export async function verifyDraftAttachments(
     ),
     [photoId],
   );
-  assert(await bucket.head(recoverKey));
-  assert.equal((await cleanup()).status, 200);
   assert.equal(await bucket.head(recoverKey), null);
+  assert.equal(await bucket.head(`${recoverKey}/thumbnail`), null);
 
   const newId = crypto.randomUUID();
   const retryCreation = await send(photos, {
@@ -496,15 +516,36 @@ export async function verifyDraftAttachments(
     )
   ).own;
   assert.equal(pending.state, 'pending');
-  assert.equal((await discard(ids[3], 1)).status, 200);
+  const writeId = await attachments.startWrite(pending.id, Date.now());
+  assert(writeId);
+  const pendingDiscard = await discard(ids[3], 1);
+  assert.equal(pendingDiscard.status, 503);
+  assert.match((await pendingDiscard.json()).error, /removal is pending/);
   assert.equal((await put(ids[3], baseJpeg)).status, 404);
-  assert.equal((await cleanup()).status, 200);
+  assert.equal(await attachments.startWrite(pending.id, Date.now()), undefined);
   const lateKey = `draft-jpegs/${pending.id}`;
   await bucket.put(lateKey, baseJpeg, { sha256: hash(baseJpeg) });
   assert.equal(await attachments.promote(pending, Date.now()), null);
   assert.equal((await send(url(ids[3]), { method: 'POST' })).status, 404);
   assert.equal((await cleanup()).status, 200);
+  assert(await bucket.head(lateKey));
+  const pendingPhotos = '/dashboard/manage-photos?status=removal';
+  const pendingPage = await send(pendingPhotos);
+  assert.equal(pendingPage.status, 200);
+  const HTML = await pendingPage.text();
+  assert.match(HTML, /Retry draft file removal for Discarded draft/);
+  await attachments.finishWrite(pending.id, writeId);
+  const retry = await send(`${pendingPhotos}&action=discard`, {
+    method: 'POST',
+    body: new URLSearchParams({ photoId: ids[3], revision: '1' }),
+    redirect: 'manual',
+  });
+  assert.equal(retry.status, 303, await retry.text());
   assert.equal(await bucket.head(lateKey), null);
+  const complete = await send(retry.headers.get('Location'));
+  const confirmation = await complete.text();
+  assert.match(confirmation, /Photo draft discarded and draft files removed/);
+  assert.doesNotMatch(confirmation, /Retry draft file removal/);
   assert.deepEqual(
     (await db.prepare('PRAGMA foreign_key_check').all()).results,
     [],

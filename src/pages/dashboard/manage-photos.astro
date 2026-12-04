@@ -5,6 +5,7 @@ import {
   collectionError,
   readCollectionBody,
 } from '../../authoring/collections.ts';
+import { discardDraftPhoto } from '../../authoring/photo-attachments.ts';
 import {
   savePhotoLibrarySelection,
   withdrawDashboardPhoto,
@@ -18,6 +19,7 @@ import {
   readPhotoLibrary,
   readPhotoLibraryOptions,
 } from '../../catalogue/photo-library.ts';
+import { invalid } from '../../catalogue/model.ts';
 
 if (!Astro.locals.owner)
   return new Response('Sign-in required.', { status: 403 });
@@ -47,9 +49,11 @@ const action = Astro.url.searchParams.get('action');
 const message =
   saved === 'withdrawn'
     ? 'Photo unpublished.'
-    : /^([1-9]|1\d|2[0-4])$/.test(saved)
-      ? `Changes saved to ${saved} ${saved === '1' ? 'photo' : 'photos'}.`
-      : '';
+    : saved === 'discarded'
+      ? 'Photo draft discarded and draft files removed.'
+      : /^([1-9]|1\d|2[0-4])$/.test(saved)
+        ? `Changes saved to ${saved} ${saved === '1' ? 'photo' : 'photos'}.`
+        : '';
 let error = '';
 let bulk = { photos: [] as string[], tag: '', collection: '' };
 let filters = photoLibraryFilters(new URLSearchParams());
@@ -68,6 +72,21 @@ if (env.CATALOGUE) {
     filters = photoLibraryFilters(params);
     if (Astro.request.method === 'POST') {
       try {
+        if (action === 'discard') {
+          const { photoId, revision } = (await readCollectionBody(
+            Astro.request,
+            'form',
+          )) as Record<string, string>;
+          if (!photoId || !/^[1-9]\d*$/.test(revision))
+            invalid('Supply the photo and its draft revision.');
+          await discardDraftPhoto(
+            db,
+            env.DRAFT_PHOTOS,
+            photoId,
+            Number(revision),
+          );
+          return Astro.redirect(urlFor({ saved: 'discarded' }), 303);
+        }
         if (action === 'withdraw') {
           if (!env.DRAFT_PHOTOS)
             throw new Error('Publication storage unavailable.');
@@ -138,6 +157,9 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
           <option value="published" selected={filters.status === 'published'}>
             Published
           </option>
+          <option value="removal" selected={filters.status === 'removal'}>
+            Draft removal pending
+          </option>
         </select>
       </label>
       <label>
@@ -177,6 +199,12 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
     {error && (
       <p class="notice error" role="alert">
         {error}
+        {action === 'discard' && Astro.response.status === 503 && (
+          <>
+            {' '}
+            <a href={`${path}?status=removal`}>View pending draft removals</a>
+          </>
+        )}
       </p>
     )}
     {!error && message && (
@@ -243,7 +271,11 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
         {page.items.length ? (
           <ul class="library-grid" aria-label="Photo results">
             {page.items.map((photo) => {
-              const title = photo.title || 'Untitled photograph';
+              const title =
+                photo.title ||
+                (photo.removalRevision
+                  ? 'Discarded draft'
+                  : 'Untitled photograph');
               const editor = `/dashboard/photos?photo=${encodeURIComponent(photo.id)}`;
               const live = photoPublicationPath(photo.id);
               const editHref =
@@ -275,7 +307,13 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
                       <strong class="photo-title">{title}</strong>
                     )}
                     <div class="photo-meta">
-                      <span>{photo.publication ? 'Published' : 'Draft'}</span>
+                      {photo.publication && <span>Published</span>}
+                      {photo.removalRevision !== null && (
+                        <span>Draft removal pending</span>
+                      )}
+                      {!photo.publication && photo.draftRevision !== null && (
+                        <span>Draft</span>
+                      )}
                       {photo.publication &&
                         photo.draftRevision !== null &&
                         photo.draftRevision !== photo.publication.revision && (
@@ -312,6 +350,45 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
                           Select
                         </label>
                       )}
+                      {(photo.draftRevision !== null ||
+                        photo.removalRevision !== null) &&
+                        env.DRAFT_PHOTOS && (
+                          <form
+                            method="post"
+                            action={urlFor({ action: 'discard' })}
+                            data-photo-confirm={
+                              photo.draftRevision !== null
+                                ? 'Discard this photo draft and remove its private draft files?'
+                                : undefined
+                            }
+                          >
+                            <input
+                              type="hidden"
+                              name="photoId"
+                              value={photo.id}
+                            />
+                            <input
+                              type="hidden"
+                              name="revision"
+                              value={
+                                photo.draftRevision ?? photo.removalRevision
+                              }
+                            />
+                            <button
+                              type="submit"
+                              class="text-action"
+                              aria-label={
+                                photo.draftRevision !== null
+                                  ? `Discard draft for ${title}`
+                                  : `Retry draft file removal for ${title}`
+                              }
+                            >
+                              {photo.draftRevision !== null
+                                ? 'Discard draft'
+                                : 'Retry removal'}
+                            </button>
+                          </form>
+                        )}
                       {photo.publication && env.DRAFT_PHOTOS && (
                         <form
                           method="post"

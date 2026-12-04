@@ -7,7 +7,7 @@ const pageSize = 24;
 const dates = ['from', 'to'] as const;
 
 export interface PhotoLibraryFilters {
-  status: 'all' | 'draft' | 'published';
+  status: 'all' | 'draft' | 'published' | 'removal';
   tag: string | null;
   collection: string | null;
   from: string | null;
@@ -18,7 +18,12 @@ export function photoLibraryFilters(
   params: URLSearchParams,
 ): PhotoLibraryFilters {
   const status = params.get('status') || 'all';
-  if (status !== 'all' && status !== 'draft' && status !== 'published')
+  if (
+    status !== 'all' &&
+    status !== 'draft' &&
+    status !== 'published' &&
+    status !== 'removal'
+  )
     invalid('Choose a valid publication status.');
   const tag = params.get('tag') || null;
   const collection = params.get('collection') || null;
@@ -63,6 +68,7 @@ interface PhotoRow {
   id: string;
   created_at: number;
   draft_revision: number | null;
+  removal_revision: number | null;
   published_revision: number | null;
   version: number | null;
   base_version: number;
@@ -84,10 +90,13 @@ export async function readPhotoLibrary(
     ELSE EXISTS (SELECT 1 FROM published_photo_tags t WHERE t.photo_id=p.id AND t.tag_id=${id}) END`;
   const captureDate = `CASE WHEN p.draft_revision IS NOT NULL THEN draft.capture_date
     ELSE coalesce(public.capture_date,substr(nullif(json_extract(job.plan_json,'$.snapshot.metadata.captureDate'),''),1,10)) END`;
+  const pendingRemoval = `(p.discarded_draft_revision IS NOT NULL AND EXISTS (
+    SELECT 1 FROM photo_draft_attachments a WHERE a.photo_id=p.id AND a.state='retired'))`;
   const { results } = await db
     .prepare(
       `WITH page AS MATERIALIZED (
     SELECT p.id,p.created_at,p.draft_revision,pub.photo_revision AS published_revision,live.version,
+      CASE WHEN ${pendingRemoval} THEN p.discarded_draft_revision END AS removal_revision,
       (SELECT version FROM catalogue_active_release WHERE singleton=1) AS base_version,
       coalesce(draft.title,nullif(json_extract(job.plan_json,'$.snapshot.metadata.title'),''),public.title) AS title,
       ${captureDate} AS capture_date,
@@ -100,8 +109,10 @@ export async function readPhotoLibrary(
     LEFT JOIN photo_metadata_drafts draft ON draft.photo_id=p.id AND draft.photo_revision=p.draft_revision
     LEFT JOIN photo_metadata_public public ON public.photo_id=p.id AND public.photo_revision=pub.photo_revision
     LEFT JOIN photo_draft_attachments attachment ON attachment.photo_id=p.id AND attachment.state='attached'
-    WHERE (p.draft_revision IS NOT NULL OR pub.photo_id IS NOT NULL)
-      AND (?1='all' OR (?1='draft' AND pub.photo_id IS NULL) OR (?1='published' AND pub.photo_id IS NOT NULL))
+    WHERE ((?1='all' AND (p.draft_revision IS NOT NULL OR pub.photo_id IS NOT NULL OR ${pendingRemoval}))
+      OR (?1='draft' AND p.draft_revision IS NOT NULL AND pub.photo_id IS NULL)
+      OR (?1='published' AND pub.photo_id IS NOT NULL)
+      OR (?1='removal' AND ${pendingRemoval}))
       AND (?2 IS NULL OR (${matchingTag('?2')}))
       AND (?3 IS NULL OR (EXISTS (SELECT 1 FROM collection_drafts c WHERE c.collection_id=?3)
         AND NOT EXISTS (SELECT 1 FROM collection_tags c WHERE c.collection_id=?3 AND NOT (${matchingTag('c.tag_id')}))))
@@ -137,6 +148,7 @@ export async function readPhotoLibrary(
       id: row.id,
       title: row.title,
       draftRevision: row.draft_revision,
+      removalRevision: row.removal_revision,
       publication:
         row.published_revision === null
           ? null
