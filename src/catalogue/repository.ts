@@ -234,17 +234,23 @@ export class CatalogueRepository {
     const [, head] = await writeCatalogueBatch(this.db, [
       this.statement(
         `UPDATE photos SET draft_revision=NULL, discarded_draft_revision=draft_revision
-         WHERE id=? AND draft_revision=?`,
+         WHERE id=? AND draft_revision=? AND NOT EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=photos.id)`,
         id,
         expectedRevision,
       ),
       this.statement(
-        'SELECT draft_revision, discarded_draft_revision FROM photos WHERE id=?',
+        `SELECT draft_revision, discarded_draft_revision,
+          EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=photos.id) AS ready FROM photos WHERE id=?`,
         id,
       ),
     ]);
     const photo = head.results[0];
     if (photo?.discarded_draft_revision === expectedRevision) return;
+    if (photo?.ready)
+      throw new CatalogueError(
+        'conflict',
+        'This photo already has a verified image set.',
+      );
     if (photo?.draft_revision != null)
       throw new CatalogueError(
         'conflict',
@@ -459,6 +465,7 @@ export class CatalogueRepository {
     }
     const rows = await this.statement(
       `SELECT p.id, p.draft_revision, m.title, attachment.state AS attachment,
+      ready.version AS ready_version, json_extract(job.plan_json,'$.snapshot.variants[0].sha256') AS ready_digest,
       (SELECT json_group_array(json_object('tagId', tagged.tag_id, 'name', tagged.name)) FROM (
         SELECT pt.tag_id, tr.name FROM photo_tags pt
         JOIN tags t ON t.id = pt.tag_id
@@ -467,6 +474,8 @@ export class CatalogueRepository {
         ORDER BY tr.name COLLATE NOCASE, pt.tag_id
       ) tagged) AS tags_json FROM photos p
       LEFT JOIN photo_metadata_states m ON m.photo_id = p.id AND m.photo_revision = p.draft_revision
+      LEFT JOIN photo_ready_sets ready ON ready.photo_id=p.id
+      LEFT JOIN catalogue_photo_release_jobs job ON job.version=ready.version
       LEFT JOIN photo_draft_attachments attachment ON attachment.photo_id=p.id
         AND attachment.state IN ('pending', 'attached')
         AND (attachment.state='attached' OR attachment.expires_at>?)
@@ -481,6 +490,8 @@ export class CatalogueRepository {
       title: string | null;
       tags_json: string;
       attachment: 'pending' | 'attached' | null;
+      ready_version: number | null;
+      ready_digest: string | null;
     }>();
     const items = rows.results.slice(0, limit).map((row) => ({
       photoId: row.id,
@@ -488,6 +499,9 @@ export class CatalogueRepository {
       title: row.title,
       tags: JSON.parse(row.tags_json) as { tagId: string; name: string }[],
       attachment: row.attachment ?? ('none' as const),
+      ...(row.ready_version && row.ready_digest
+        ? { ready: { version: row.ready_version, digest: row.ready_digest } }
+        : {}),
     }));
     return {
       items,

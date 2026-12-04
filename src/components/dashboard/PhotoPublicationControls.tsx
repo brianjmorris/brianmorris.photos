@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ownerPhotoAssetPath,
   photoPublicationPath,
   type PhotoPublicationSnapshot,
   type PublicationVariant,
@@ -15,6 +16,8 @@ interface Status {
   baseVersion: number;
   live: { version: number | null; revision: number } | null;
   prepared: Preview | null;
+  ready: Preview | null;
+  sourceRemovalPending: boolean;
 }
 interface Inputs {
   sourceSha256: string;
@@ -53,18 +56,20 @@ export default function PhotoPublicationControls({
   revision,
   inputs,
   disabled,
+  onReady,
 }: {
   photoId: string;
   revision: number;
   inputs: Inputs | null;
   disabled: boolean;
+  onReady: (ready: { version: number; digest: string }) => void;
 }) {
   const base = `/api/owner/photos/${encodeURIComponent(photoId)}/publication`;
   const [status, setStatus] = useState<Status>();
   const [working, setWorking] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [altText, setAltText] = useState('');
+  const [altText, setAltText] = useState<string>();
   const work = useRef<AbortController | null>(null);
   const lastRequest = useRef<{ key: string; id: string } | null>(null);
 
@@ -72,7 +77,7 @@ export default function PhotoPublicationControls({
 
   async function run(
     label: string,
-    action: (signal: AbortSignal) => Promise<void>,
+    action: (signal: AbortSignal) => Promise<unknown>,
   ) {
     if (work.current || disabled) return;
     const controller = new AbortController();
@@ -112,21 +117,42 @@ export default function PhotoPublicationControls({
   }
 
   async function refresh(signal: AbortSignal) {
-    setStatus(await request<Status>(base, signal));
+    const next = await request<Status>(base, signal);
+    setStatus(next);
+    const digest = next.ready?.snapshot.variants[0]?.sha256;
+    if (next.ready && digest) onReady({ version: next.ready.version, digest });
+    return next;
+  }
+
+  async function saveReady(version: number, signal: AbortSignal) {
+    try {
+      await post({ action: 'save-ready', version }, signal);
+    } catch (cause) {
+      const current = await refresh(signal).catch(() => null);
+      if (current?.ready?.version === version && current.sourceRemovalPending)
+        throw new Error(
+          'Temporary source removal is pending. Retry source removal.',
+        );
+      throw cause;
+    }
+    await refresh(signal);
+    setNotice(
+      'Ready. Watermarked sizes verified and temporary source removed.',
+    );
   }
 
   async function prepare() {
     if (!inputs || !status) return;
-    await run('Preparing private preview…', async (signal) => {
+    await run('Saving watermarked sizes…', async (signal) => {
       const { sourceSha256, metadata, variants, images } = inputs;
       const plan = {
-        action: 'prepare',
+        action: 'prepare-processing',
         baseVersion: status.baseVersion,
         revision,
         sourceSha256,
         metadata,
         variants,
-        altText,
+        altText: altText ?? '',
       };
       const preview = await post<Preview>(
         { ...plan, requestId: requestId(JSON.stringify(plan)) },
@@ -142,22 +168,32 @@ export default function PhotoPublicationControls({
             body: images[index],
           });
         }
-        await post<Preview>(
-          { action: 'finish', version: preview.version },
-          signal,
-        );
       }
-      await refresh(signal);
-      setNotice('Private preview ready. Review it before publishing.');
+      await saveReady(preview.version, signal);
     });
   }
 
   async function publish() {
-    if (!status?.prepared || status.prepared.snapshot.revision !== revision)
+    if (!status) return;
+    const { ready, prepared } = status;
+    if (!ready && (!prepared || prepared.snapshot.revision !== revision))
       return;
-    const version = status.prepared.version;
     await run('Publishing the prepared photo…', async (signal) => {
-      await post({ action: 'publish', version }, signal);
+      if (ready) {
+        const plan = {
+          action: 'publish-ready',
+          baseVersion: status.baseVersion,
+          revision,
+          version: ready.version,
+          altText: altText ?? ready.snapshot.altText,
+        };
+        await post(
+          { ...plan, requestId: requestId(JSON.stringify(plan)) },
+          signal,
+        );
+      } else if (prepared) {
+        await post({ action: 'publish', version: prepared.version }, signal);
+      }
       await refresh(signal);
       setNotice('Photo published.');
     });
@@ -186,7 +222,7 @@ export default function PhotoPublicationControls({
     });
   }
 
-  const preview = status?.prepared;
+  const preview = status?.ready ?? status?.prepared;
   const image = preview?.snapshot.variants.at(-1);
   const blocked = disabled || !!working;
   const details = preview
@@ -220,27 +256,51 @@ export default function PhotoPublicationControls({
       <label className="publication-alt">
         Image description for accessibility
         <input
-          value={altText}
+          value={altText ?? status?.ready?.snapshot.altText ?? ''}
           maxLength={1000}
           disabled={blocked}
           onChange={(event) => setAltText(event.currentTarget.value)}
         />
       </label>
-      {!inputs && (!preview || preview.snapshot.revision !== revision) && (
+      {!status?.ready &&
+        !inputs &&
+        (!preview || preview.snapshot.revision !== revision) && (
+          <p>
+            Prepare the watermarked sizes and apply any JPEG metadata changes
+            first.
+          </p>
+        )}
+      {!status?.ready && inputs && (
         <p>
-          Prepare the watermarked sizes and apply any JPEG metadata changes
-          first.
+          Saving as Ready verifies the watermarked files and removes the
+          temporary source from cloud storage.
         </p>
       )}
       <div className="derivative-controls">
-        <button
-          type="button"
-          className="secondary"
-          disabled={blocked || !inputs || !status}
-          onClick={() => void prepare()}
-        >
-          Prepare publication preview
-        </button>
+        {!status?.ready && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={blocked || !inputs || !status}
+            onClick={() => void prepare()}
+          >
+            Save as Ready
+          </button>
+        )}
+        {status?.ready && status.sourceRemovalPending && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={blocked}
+            onClick={() =>
+              void run('Removing the temporary source…', (signal) =>
+                saveReady(status.ready!.version, signal),
+              )
+            }
+          >
+            Retry source removal
+          </button>
+        )}
         <button
           type="button"
           className="text-button"
@@ -252,10 +312,13 @@ export default function PhotoPublicationControls({
       </div>
       {preview && image && (
         <section>
-          <h3>Private preview</h3>
+          <h3>{status?.ready ? 'Ready' : 'Private preview'}</h3>
+          {status?.sourceRemovalPending && (
+            <p>Temporary source removal pending.</p>
+          )}
           <img
             className="derivative-image"
-            src={`${base}/${preview.version}/${image.sha256}`}
+            src={ownerPhotoAssetPath(photoId, preview.version, image.sha256)}
             width={image.width}
             height={image.height}
             alt={preview.snapshot.altText || 'Prepared photograph'}
@@ -303,28 +366,34 @@ export default function PhotoPublicationControls({
                 .join(', ')}
             </p>
           )}
-          <ul aria-label="Tags included in this release">
-            {preview.snapshot.tags.map((tag) => (
-              <li key={tag.id}>
-                {tag.name}
-                {tag.becomesPublic && ' (will become public)'}
-                {tag.becomesPublic && tag.aliases.length > 0 && (
-                  <p>Aliases {tag.aliases.join(', ')}</p>
-                )}
-                {tag.becomesPublic && tag.notes && <p>{tag.notes}</p>}
-              </li>
-            ))}
-          </ul>
-          {preview.snapshot.revision !== revision && (
+          {!status?.ready && (
+            <ul aria-label="Tags included in this release">
+              {preview.snapshot.tags.map((tag) => (
+                <li key={tag.id}>
+                  {tag.name}
+                  {tag.becomesPublic && ' (will become public)'}
+                  {tag.becomesPublic && tag.aliases.length > 0 && (
+                    <p>Aliases {tag.aliases.join(', ')}</p>
+                  )}
+                  {tag.becomesPublic && tag.notes && <p>{tag.notes}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!status?.ready && preview.snapshot.revision !== revision && (
             <p>The draft changed. Prepare a new preview to publish it.</p>
           )}
           <button
             type="button"
             className="primary"
-            disabled={blocked || preview.snapshot.revision !== revision}
+            disabled={
+              blocked ||
+              !!status?.sourceRemovalPending ||
+              (!status?.ready && preview.snapshot.revision !== revision)
+            }
             onClick={() => void publish()}
           >
-            Publish this preview
+            {status?.ready ? 'Publish' : 'Publish this preview'}
           </button>
         </section>
       )}

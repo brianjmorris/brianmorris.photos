@@ -1,6 +1,13 @@
-import type { DraftPhotoBucket } from './photo-attachments.ts';
+import {
+  removeRetiredDraftFiles,
+  writeAttachment,
+  type DraftPhotoBucket,
+} from './photo-attachments.ts';
 import { readPhotoExportMetadata } from './photo-export-metadata.ts';
-import { type CatalogueDatabase } from '../catalogue/d1.ts';
+import {
+  writeCatalogueBatch,
+  type CatalogueDatabase,
+} from '../catalogue/d1.ts';
 import {
   DraftAttachmentRepository,
   draftAttachmentPrefix,
@@ -12,7 +19,11 @@ import {
   type PublicationVariant,
 } from '../catalogue/live-photos.ts';
 import type { CaptureTime } from '../catalogue/metadata.ts';
-import { CatalogueError, invalid } from '../catalogue/model.ts';
+import {
+  CatalogueError,
+  invalid,
+  type PhotoRevision,
+} from '../catalogue/model.ts';
 import {
   stageReleaseArtifact,
   verifyStoredArtifact,
@@ -76,6 +87,8 @@ type Job = {
       sourceSha256: string;
       metadata: ExportMetadataFields;
       capture: CaptureTime | null;
+      processing?: true;
+      assetVersion?: number;
     }
   | { operation: 'withdraw'; expected: LivePointer }
 );
@@ -283,7 +296,8 @@ export class PhotoPublication {
       `SELECT a.version AS base,p.photo_revision,l.version AS live_version,
       (SELECT j.version FROM catalogue_photo_release_jobs j JOIN catalogue_releases r ON j.version=r.version
         WHERE j.photo_id=?1 AND j.operation='publish' AND r.base_version=a.version AND r.sealed_at IS NOT NULL
-        ORDER BY j.version DESC LIMIT 1) AS ready
+        ORDER BY j.version DESC LIMIT 1) AS prepared,
+      (SELECT version FROM photo_ready_sets WHERE photo_id=?1) AS ready
       FROM catalogue_active_release a LEFT JOIN published_photos p ON p.photo_id=?1
       LEFT JOIN catalogue_live_photos l ON l.photo_id=p.photo_id WHERE a.singleton=1`,
       photoId,
@@ -291,6 +305,7 @@ export class PhotoPublication {
       base: number;
       photo_revision: number | null;
       live_version: number | null;
+      prepared: number | null;
       ready: number | null;
     }>();
     if (!row) throw new Error('Publication storage is unavailable.');
@@ -301,7 +316,13 @@ export class PhotoPublication {
           ? null
           : { revision: row.photo_revision, version: row.live_version },
       prepared:
-        row.ready === null ? null : await this.preview(photoId, row.ready),
+        row.prepared === null
+          ? null
+          : await this.preview(photoId, row.prepared),
+      ready: row.ready === null ? null : await this.preview(photoId, row.ready),
+      sourceRemovalPending:
+        row.ready !== null &&
+        (await new DraftAttachmentRepository(this.db).hasRetired(photoId)),
     };
   }
 
@@ -309,13 +330,28 @@ export class PhotoPublication {
     const job = await this.job(photoId, version);
     if (job.operation !== 'publish')
       fail('Photo preview unavailable.', 'not_found');
-    const state = await this.releases.getCandidate(version);
-    return { version, sealed: state.sealedAt !== null, snapshot: job.snapshot };
+    const sealed = job.processing
+      ? (await this.readyVersion(photoId)) === version
+      : (await this.releases.getCandidate(version)).sealedAt !== null;
+    return { version, sealed, snapshot: job.snapshot };
   }
 
-  async prepare(photoId: string, input: PublishRequest) {
+  private async readyVersion(photoId: string) {
+    return (
+      (
+        await this.sql(
+          'SELECT version FROM photo_ready_sets WHERE photo_id=?',
+          photoId,
+        ).first<{ version: number }>()
+      )?.version ?? null
+    );
+  }
+
+  async prepare(photoId: string, input: PublishRequest, processing = false) {
     validId(photoId);
-    const inputSha256 = await digest(encode({ photoId, ...input }));
+    const inputSha256 = await digest(
+      encode({ photoId, ...input, ...(processing ? { processing } : {}) }),
+    );
     const prior = await this.replay(
       input.requestId,
       inputSha256,
@@ -323,6 +359,8 @@ export class PhotoPublication {
       'publish',
     );
     if (prior) return this.preview(photoId, prior.version);
+    if (processing && (await this.readyVersion(photoId)))
+      fail('This photo already has a verified image set.');
     const draft = await this.catalogue.getPhotoDraft(photoId);
     if (draft?.revision !== input.revision)
       fail('The draft changed. Reload it before preparing publication.');
@@ -378,6 +416,27 @@ export class PhotoPublication {
       fail(
         'The saved capture date changed. Reload the photo details before preparing.',
       );
+    return this.plan(
+      photoId,
+      draft,
+      input,
+      inputSha256,
+      attachment.id,
+      metadata,
+      processing ? { processing: true } : {},
+    );
+  }
+
+  private async plan(
+    photoId: string,
+    draft: PhotoRevision,
+    input: PublishRequest,
+    inputSha256: string,
+    sourceId: string,
+    metadata: PhotoPublicationSnapshot['metadata'],
+    options: { processing?: true; assetVersion?: number },
+    capture = metadata.captureDate ? (draft.metadata?.capture ?? null) : null,
+  ) {
     const rows = (
       await this.sql(
         `SELECT d.tag_id AS id,coalesce(p.revision,d.revision) AS revision,
@@ -397,7 +456,10 @@ export class PhotoPublication {
         aliases: string;
       }>()
     ).results;
-    if (!rows.length || rows.length !== draft.tagIds.length)
+    if (
+      !options.processing &&
+      (!rows.length || rows.length !== draft.tagIds.length)
+    )
       invalid('Assign at least one tag to the photo before publishing.');
     const before = await this.before(photoId);
     const date = await this.sql(
@@ -432,12 +494,13 @@ export class PhotoPublication {
       inputSha256,
       operation: 'publish',
       baseVersion: input.baseVersion,
-      sourceId: attachment.id,
-      sourceSha256: attachment.sha256,
+      sourceId,
+      sourceSha256: input.sourceSha256,
       metadata: input.metadata,
-      capture: metadata.captureDate ? (draft.metadata?.capture ?? null) : null,
+      capture,
       snapshot,
       before,
+      ...options,
     });
     return this.preview(photoId, release.version);
   }
@@ -449,11 +512,14 @@ export class PhotoPublication {
     request: Request,
   ) {
     const job = await this.job(photoId, version);
-    if (job.operation !== 'publish')
+    if (job.operation !== 'publish' || job.assetVersion)
       fail('Publication asset unavailable.', 'not_found');
     const asset = job.snapshot.variants.find((item) => item.sha256 === sha256);
     if (!asset) fail('Publication asset unavailable.', 'not_found');
-    if ((await this.releases.active()).version !== job.baseVersion)
+    if (
+      !job.processing &&
+      (await this.releases.active()).version !== job.baseVersion
+    )
       fail('The active release changed. Prepare publication again.');
     if (request.headers.get('Content-Type') !== 'image/jpeg')
       invalid('Send the prepared JPEG.');
@@ -489,27 +555,39 @@ export class PhotoPublication {
     )
       invalid('The JPEG does not match the approved export.');
     const key = publicationAssetKey(photoId, version, asset.sha256);
-    await this.storage.put(key, output, {
-      onlyIf: { etagDoesNotMatch: '*' },
-      sha256,
-      httpMetadata: { contentType: 'image/jpeg' },
-    });
-    await verifyStoredArtifact(this.storage, {
-      ...asset,
-      key,
-      name: 'photo JPEG',
-      items: 1,
-      schemaVersion: 1,
-    });
+    const store = async () => {
+      await this.storage.put(key, output, {
+        onlyIf: { etagDoesNotMatch: '*' },
+        sha256,
+        httpMetadata: { contentType: 'image/jpeg' },
+      });
+      await verifyStoredArtifact(this.storage, {
+        ...asset,
+        key,
+        name: 'photo JPEG',
+        items: 1,
+        schemaVersion: 1,
+      });
+    };
+    if (job.processing)
+      await writeAttachment(
+        new DraftAttachmentRepository(this.db),
+        job.sourceId,
+        store,
+      );
+    else await store();
   }
 
   async previewAsset(photoId: string, version: number, sha256: string) {
+    const job = await this.job(photoId, version);
+    if (job.operation !== 'publish')
+      fail('Photo preview unavailable.', 'not_found');
     const { snapshot, sealed } = await this.preview(photoId, version);
     const asset =
       sealed && snapshot.variants.find((item) => item.sha256 === sha256);
     if (!asset) fail('Photo preview unavailable.', 'not_found');
     return this.storage.get(
-      publicationAssetKey(photoId, version, asset.sha256),
+      publicationAssetKey(photoId, job.assetVersion ?? version, asset.sha256),
     );
   }
 
@@ -521,13 +599,19 @@ export class PhotoPublication {
         name: 'photo JPEG',
         schemaVersion: 1,
         items: 1,
-        key: publicationAssetKey(job.photoId, job.version, asset.sha256),
+        key: publicationAssetKey(
+          job.photoId,
+          job.assetVersion ?? job.version,
+          asset.sha256,
+        ),
       });
     }
   }
 
   async finish(photoId: string, version: number) {
     const job = await this.job(photoId, version);
+    if (job.operation === 'publish' && job.processing)
+      fail('Save the verified image set before publishing.');
     const candidate = await this.releases.getCandidate(version);
     if (candidate.sealedAt !== null) return;
     await this.verifyAssets(job);
@@ -556,6 +640,109 @@ export class PhotoPublication {
       complete: true,
     });
     await this.releases.seal(version);
+  }
+
+  async saveReady(photoId: string, version: number) {
+    const job = await this.job(photoId, version);
+    if (job.operation !== 'publish' || !job.processing)
+      fail('This image set cannot be saved as Ready.');
+    if ((await this.readyVersion(photoId)) !== version) {
+      await this.verifyAssets(job);
+      const [, ready] = await writeCatalogueBatch(this.db, [
+        this.sql(
+          `INSERT INTO photo_ready_sets (photo_id,version)
+          SELECT ?1,?2 WHERE EXISTS (SELECT 1 FROM photo_drafts WHERE photo_id=?1 AND revision=?3)
+            AND EXISTS (SELECT 1 FROM photo_draft_attachments WHERE photo_id=?1 AND id=?4 AND sha256=?5 AND state='attached')
+          ON CONFLICT(photo_id) DO NOTHING`,
+          photoId,
+          version,
+          job.snapshot.revision,
+          job.sourceId,
+          job.sourceSha256,
+        ),
+        this.sql(
+          'SELECT version FROM photo_ready_sets WHERE photo_id=?',
+          photoId,
+        ),
+        this.sql(
+          `UPDATE photo_draft_attachments SET state='retired'
+          WHERE id=?1 AND state='attached' AND EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=?2 AND version=?3)`,
+          job.sourceId,
+          photoId,
+          version,
+        ),
+      ]);
+      if (ready.results[0]?.version !== version)
+        fail('The draft or its source changed. Open the photo again.');
+    }
+    await removeRetiredDraftFiles(
+      new DraftAttachmentRepository(this.db),
+      this.storage,
+      photoId,
+    );
+    return this.status(photoId);
+  }
+
+  async publishReady(
+    photoId: string,
+    requestId: string,
+    baseVersion: number,
+    revision: number,
+    expectedVersion: number,
+    altText: string,
+  ) {
+    validId(photoId);
+    validId(requestId);
+    validRevision(revision);
+    validRevision(expectedVersion);
+    const inputSha256 = await digest(
+      encode({
+        photoId,
+        requestId,
+        baseVersion,
+        revision,
+        expectedVersion,
+        altText,
+      }),
+    );
+    const prior = await this.replay(requestId, inputSha256, photoId, 'publish');
+    if (prior) {
+      const committed = await this.releases.getActivated(prior.version);
+      if (committed) return committed;
+      await this.finish(photoId, prior.version);
+      return this.activate(photoId, prior.version);
+    }
+    if ((await this.readyVersion(photoId)) !== expectedVersion)
+      fail(
+        'The verified image set changed. Reload the photo before publishing.',
+      );
+    if (await new DraftAttachmentRepository(this.db).hasRetired(photoId))
+      fail('Finish removing the temporary source before publishing.');
+    const ready = await this.job(photoId, expectedVersion);
+    const draft = await this.catalogue.getPhotoDraft(photoId);
+    if (ready.operation !== 'publish' || draft?.revision !== revision)
+      fail('The photo changed. Reload it before publishing.');
+    const snapshot = ready.snapshot;
+    const prepared = await this.plan(
+      photoId,
+      draft,
+      {
+        requestId,
+        baseVersion,
+        revision,
+        altText,
+        sourceSha256: ready.sourceSha256,
+        metadata: ready.metadata,
+        variants: snapshot.variants,
+      },
+      inputSha256,
+      ready.sourceId,
+      snapshot.metadata,
+      { assetVersion: expectedVersion },
+      ready.capture,
+    );
+    await this.finish(photoId, prepared.version);
+    return this.activate(photoId, prepared.version);
   }
 
   private removeInvalidCovers(photoId: string) {
@@ -590,7 +777,8 @@ export class PhotoPublication {
       this.sql(
         `INSERT INTO catalogue_photo_release_guard SELECT CASE WHEN
         EXISTS(SELECT 1 FROM photo_drafts WHERE photo_id=?1 AND revision=?2)
-        AND EXISTS(SELECT 1 FROM photo_draft_attachments WHERE photo_id=?1 AND id=?3 AND sha256=?4 AND state='attached')
+        AND ((?6 IS NULL AND EXISTS(SELECT 1 FROM photo_draft_attachments WHERE photo_id=?1 AND id=?3 AND sha256=?4 AND state='attached'))
+          OR EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=?1 AND version=?6))
         AND (SELECT count(*) FROM photo_draft_tags WHERE photo_id=?1 AND photo_revision=?2)=json_array_length(?5)
         AND NOT EXISTS (SELECT 1 FROM json_each(?5) t WHERE NOT EXISTS(
           SELECT 1 FROM photo_draft_tags WHERE photo_id=?1 AND photo_revision=?2 AND tag_id=json_extract(t.value,'$.id'))
@@ -602,6 +790,7 @@ export class PhotoPublication {
         job.sourceId,
         job.sourceSha256,
         tagPlan,
+        job.assetVersion ?? null,
       ),
       this.sql(
         `WITH tags_to_publish AS (
@@ -672,6 +861,8 @@ export class PhotoPublication {
 
   async activate(photoId: string, version: number) {
     const job = await this.job(photoId, version);
+    if (job.operation === 'publish' && job.processing)
+      fail('Publish the Ready photo to create a public release.');
     const committed = await this.releases.getActivated(version);
     if (committed) return committed;
     await this.verifyAssets(job);

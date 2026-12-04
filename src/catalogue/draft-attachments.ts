@@ -60,6 +60,7 @@ export class DraftAttachmentRepository {
       this.statement(
         `INSERT INTO photo_draft_attachments (id, photo_id, sha256, byte_length, state, expires_at)
          SELECT ?2, ?1, ?3, ?4, 'pending', ?5 WHERE ${hasDraft}
+           AND NOT EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=?1)
          ON CONFLICT DO NOTHING`,
         photoId,
         id,
@@ -67,7 +68,10 @@ export class DraftAttachmentRepository {
         size,
         now + pendingLifetime,
       ),
-      this.statement('SELECT draft_revision FROM photos WHERE id=?', photoId),
+      this.statement(
+        'SELECT draft_revision, EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=photos.id) AS ready FROM photos WHERE id=?',
+        photoId,
+      ),
       this.statement(
         `SELECT * FROM photo_draft_attachments WHERE photo_id=? AND ${active}`,
         photoId,
@@ -79,12 +83,13 @@ export class DraftAttachmentRepository {
     ])) as [
       unknown,
       unknown,
-      { results: { draft_revision: number | null }[] },
+      { results: { draft_revision: number | null; ready: number }[] },
       { results: DraftAttachment[] },
       { results: { photo_id: string }[] },
     ];
     return {
       exists: Boolean(draft.results[0]?.draft_revision),
+      ready: Boolean(draft.results[0]?.ready),
       own: own.results[0],
       duplicate: duplicate.results[0]?.photo_id,
     };
@@ -174,6 +179,21 @@ export class DraftAttachmentRepository {
         photoId,
       ).first(),
     );
+  }
+
+  async retiredProcessingAssets(ids: string[]) {
+    const { results } = await this.statement(
+      `SELECT a.photo_id,j.version,json_extract(asset.value,'$.sha256') AS digest
+       FROM photo_draft_attachments a
+       JOIN catalogue_photo_release_jobs j ON j.photo_id=a.photo_id
+       JOIN json_each(j.plan_json,'$.snapshot.variants') asset
+       WHERE a.state='retired' AND a.id IN (SELECT value FROM json_each(?))
+         AND json_extract(j.plan_json,'$.processing')=1
+         AND json_extract(j.plan_json,'$.sourceId')=a.id
+         AND NOT EXISTS (SELECT 1 FROM photo_ready_sets r WHERE r.version=j.version)`,
+      JSON.stringify(ids),
+    ).all<{ photo_id: string; version: number; digest: string }>();
+    return results;
   }
 
   async forgetRetired(ids: string[]) {

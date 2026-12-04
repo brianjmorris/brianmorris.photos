@@ -1,13 +1,13 @@
 import type { CatalogueDatabase } from './d1.ts';
 import { invalid } from './model.ts';
 import { validId } from './validation.ts';
-import { publicationAssetPath } from './live-photos.ts';
+import { ownerPhotoAssetPath, publicationAssetPath } from './live-photos.ts';
 
 const pageSize = 24;
 const dates = ['from', 'to'] as const;
 
 export interface PhotoLibraryFilters {
-  status: 'all' | 'draft' | 'published' | 'removal';
+  status: 'all' | 'draft' | 'ready' | 'published' | 'removal';
   tag: string | null;
   collection: string | null;
   from: string | null;
@@ -21,6 +21,7 @@ export function photoLibraryFilters(
   if (
     status !== 'all' &&
     status !== 'draft' &&
+    status !== 'ready' &&
     status !== 'published' &&
     status !== 'removal'
   )
@@ -76,6 +77,9 @@ interface PhotoRow {
   capture_date: string | null;
   thumbnail_digest: string | null;
   attachment: string | null;
+  ready_version: number | null;
+  ready_digest: string | null;
+  ready_removal_pending: number;
   tags: string;
 }
 
@@ -90,29 +94,37 @@ export async function readPhotoLibrary(
     ELSE EXISTS (SELECT 1 FROM published_photo_tags t WHERE t.photo_id=p.id AND t.tag_id=${id}) END`;
   const captureDate = `CASE WHEN p.draft_revision IS NOT NULL THEN draft.capture_date
     ELSE coalesce(public.capture_date,substr(nullif(json_extract(job.plan_json,'$.snapshot.metadata.captureDate'),''),1,10)) END`;
-  const pendingRemoval = `(p.discarded_draft_revision IS NOT NULL AND EXISTS (
-    SELECT 1 FROM photo_draft_attachments a WHERE a.photo_id=p.id AND a.state='retired'))`;
+  const retiredSource = `EXISTS (
+    SELECT 1 FROM photo_draft_attachments a WHERE a.photo_id=p.id AND a.state='retired')`;
+  const pendingRemoval = `(p.discarded_draft_revision IS NOT NULL AND ${retiredSource})`;
   const { results } = await db
     .prepare(
       `WITH page AS MATERIALIZED (
     SELECT p.id,p.created_at,p.draft_revision,pub.photo_revision AS published_revision,live.version,
       CASE WHEN ${pendingRemoval} THEN p.discarded_draft_revision END AS removal_revision,
       (SELECT version FROM catalogue_active_release WHERE singleton=1) AS base_version,
-      coalesce(draft.title,nullif(json_extract(job.plan_json,'$.snapshot.metadata.title'),''),public.title) AS title,
+      coalesce(draft.title,nullif(json_extract(ready_job.plan_json,'$.snapshot.metadata.title'),''),
+        nullif(json_extract(job.plan_json,'$.snapshot.metadata.title'),''),public.title) AS title,
       ${captureDate} AS capture_date,
       json_extract(job.plan_json,'$.snapshot.variants[0].sha256') AS thumbnail_digest,
+      ready.version AS ready_version,
+      json_extract(ready_job.plan_json,'$.snapshot.variants[0].sha256') AS ready_digest,
+      ready.version IS NOT NULL AND (${retiredSource}) AS ready_removal_pending,
       attachment.id AS attachment
     FROM photos p
     LEFT JOIN published_photos pub ON pub.photo_id=p.id
     LEFT JOIN catalogue_live_photos live ON live.photo_id=p.id
     LEFT JOIN catalogue_photo_release_jobs job ON job.photo_id=p.id AND job.version=live.version
+    LEFT JOIN photo_ready_sets ready ON ready.photo_id=p.id
+    LEFT JOIN catalogue_photo_release_jobs ready_job ON ready_job.version=ready.version
     LEFT JOIN photo_metadata_drafts draft ON draft.photo_id=p.id AND draft.photo_revision=p.draft_revision
     LEFT JOIN photo_metadata_public public ON public.photo_id=p.id AND public.photo_revision=pub.photo_revision
     LEFT JOIN photo_draft_attachments attachment ON attachment.photo_id=p.id AND attachment.state='attached'
     WHERE ((?1='all' AND (p.draft_revision IS NOT NULL OR pub.photo_id IS NOT NULL OR ${pendingRemoval}))
-      OR (?1='draft' AND p.draft_revision IS NOT NULL AND pub.photo_id IS NULL)
+      OR (?1='draft' AND p.draft_revision IS NOT NULL AND pub.photo_id IS NULL AND ready.version IS NULL)
+      OR (?1='ready' AND ready.version IS NOT NULL AND pub.photo_id IS NULL)
       OR (?1='published' AND pub.photo_id IS NOT NULL)
-      OR (?1='removal' AND ${pendingRemoval}))
+      OR (?1='removal' AND (${pendingRemoval} OR (ready.version IS NOT NULL AND (${retiredSource})))))
       AND (?2 IS NULL OR (${matchingTag('?2')}))
       AND (?3 IS NULL OR (EXISTS (SELECT 1 FROM collection_drafts c WHERE c.collection_id=?3)
         AND NOT EXISTS (SELECT 1 FROM collection_tags c WHERE c.collection_id=?3 AND NOT (${matchingTag('c.tag_id')}))))
@@ -149,6 +161,8 @@ export async function readPhotoLibrary(
       title: row.title,
       draftRevision: row.draft_revision,
       removalRevision: row.removal_revision,
+      readyVersion: row.ready_version,
+      readyRemovalPending: Boolean(row.ready_removal_pending),
       publication:
         row.published_revision === null
           ? null
@@ -160,11 +174,13 @@ export async function readPhotoLibrary(
       captureDate: row.capture_date,
       tags: JSON.parse(row.tags) as { id: string; name: string }[],
       thumbnail:
-        row.version !== null && row.thumbnail_digest
-          ? publicationAssetPath(row.id, row.version, row.thumbnail_digest)
-          : row.attachment
-            ? `/api/owner/photos/${encodeURIComponent(row.id)}/thumbnail`
-            : null,
+        row.ready_version && row.ready_digest
+          ? ownerPhotoAssetPath(row.id, row.ready_version, row.ready_digest)
+          : row.version !== null && row.thumbnail_digest
+            ? publicationAssetPath(row.id, row.version, row.thumbnail_digest)
+            : row.attachment
+              ? `/api/owner/photos/${encodeURIComponent(row.id)}/thumbnail`
+              : null,
     })),
     next:
       last && results.length > pageSize

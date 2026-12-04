@@ -6,6 +6,7 @@ import {
   readCollectionBody,
 } from '../../authoring/collections.ts';
 import { discardDraftPhoto } from '../../authoring/photo-attachments.ts';
+import { PhotoPublication } from '../../authoring/photo-publication.ts';
 import {
   savePhotoLibrarySelection,
   withdrawDashboardPhoto,
@@ -51,9 +52,11 @@ const message =
     ? 'Photo unpublished.'
     : saved === 'discarded'
       ? 'Photo draft discarded and draft files removed.'
-      : /^([1-9]|1\d|2[0-4])$/.test(saved)
-        ? `Changes saved to ${saved} ${saved === '1' ? 'photo' : 'photos'}.`
-        : '';
+      : saved === 'source-removed'
+        ? 'Temporary source and draft preview removed.'
+        : /^([1-9]|1\d|2[0-4])$/.test(saved)
+          ? `Changes saved to ${saved} ${saved === '1' ? 'photo' : 'photos'}.`
+          : '';
 let error = '';
 let bulk = { photos: [] as string[], tag: '', collection: '' };
 let filters = photoLibraryFilters(new URLSearchParams());
@@ -72,6 +75,20 @@ if (env.CATALOGUE) {
     filters = photoLibraryFilters(params);
     if (Astro.request.method === 'POST') {
       try {
+        if (action === 'retry-source') {
+          const { photoId, version } = (await readCollectionBody(
+            Astro.request,
+            'form',
+          )) as Record<string, string>;
+          if (!photoId || !/^[1-9]\d*$/.test(version))
+            invalid('Supply the photo and its verified image set.');
+          if (!env.DRAFT_PHOTOS) throw new Error('Photo storage unavailable.');
+          await new PhotoPublication(db, env.DRAFT_PHOTOS).saveReady(
+            photoId,
+            Number(version),
+          );
+          return Astro.redirect(urlFor({ saved: 'source-removed' }), 303);
+        }
         if (action === 'discard') {
           const { photoId, revision } = (await readCollectionBody(
             Astro.request,
@@ -152,7 +169,10 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
             All photos
           </option>
           <option value="draft" selected={filters.status === 'draft'}>
-            Unpublished
+            Draft
+          </option>
+          <option value="ready" selected={filters.status === 'ready'}>
+            Ready
           </option>
           <option value="published" selected={filters.status === 'published'}>
             Published
@@ -311,8 +331,13 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
                       {photo.removalRevision !== null && (
                         <span>Draft removal pending</span>
                       )}
+                      {photo.readyRemovalPending && (
+                        <span>Temporary source removal pending</span>
+                      )}
                       {!photo.publication && photo.draftRevision !== null && (
-                        <span>Draft</span>
+                        <span>
+                          {photo.readyVersion === null ? 'Draft' : 'Ready'}
+                        </span>
                       )}
                       {photo.publication &&
                         photo.draftRevision !== null &&
@@ -350,7 +375,32 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
                           Select
                         </label>
                       )}
-                      {(photo.draftRevision !== null ||
+                      {photo.readyRemovalPending && env.DRAFT_PHOTOS && (
+                        <form
+                          method="post"
+                          action={urlFor({ action: 'retry-source' })}
+                        >
+                          <input
+                            type="hidden"
+                            name="photoId"
+                            value={photo.id}
+                          />
+                          <input
+                            type="hidden"
+                            name="version"
+                            value={photo.readyVersion}
+                          />
+                          <button
+                            type="submit"
+                            class="text-action"
+                            aria-label={`Retry temporary source removal for ${title}`}
+                          >
+                            Retry source removal
+                          </button>
+                        </form>
+                      )}
+                      {((photo.draftRevision !== null &&
+                        photo.readyVersion === null) ||
                         photo.removalRevision !== null) &&
                         env.DRAFT_PHOTOS && (
                           <form

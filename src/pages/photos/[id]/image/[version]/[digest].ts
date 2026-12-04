@@ -17,7 +17,7 @@ export const GET: APIRoute = async ({ params, request }) => {
       env.DRAFT_PHOTOS &&
       (await readLivePhotoAsset(env.CATALOGUE, id, version, digest));
     if (!asset) return new Response(null, { status: 404, headers });
-    const key = publicationAssetKey(id, version, digest);
+    const key = publicationAssetKey(id, asset.asset_version, digest);
     const object =
       request.method === 'HEAD'
         ? await env.DRAFT_PHOTOS!.head(key)
