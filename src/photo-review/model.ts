@@ -28,6 +28,7 @@ export interface ReviewItem extends ReviewDraft {
   file?: File;
   fileName?: string;
   hash?: string;
+  thumbnail?: Blob;
   thumbnailUrl?: string;
   previewUrl?: string;
   width?: number;

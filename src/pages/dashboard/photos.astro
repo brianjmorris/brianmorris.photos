@@ -22,6 +22,8 @@ const collections = env.CATALOGUE
   : null;
 let error = '',
   available = Boolean(photos);
+const requestedPhoto = Astro.url.searchParams.get('photo');
+let initialFocus: string | undefined;
 let selectedPhotos: string[] = [],
   selectedCollections: string[] = [];
 let photoPage: Awaited<ReturnType<CatalogueRepository['listPhotoDrafts']>> = {
@@ -61,9 +63,16 @@ if (photos && collections) {
     }
   }
   try {
-    photoPage = await photos.listPhotoDrafts(
-      Astro.url.searchParams.get('after') ?? undefined,
-    );
+    if (requestedPhoto !== null) {
+      photoPage = await photos.listPhotoDrafts(undefined, 1, [requestedPhoto]);
+      if (!photoPage.items.length)
+        return new Response('Photo draft not found.', { status: 404 });
+      initialFocus = photoPage.items[0].photoId;
+    } else {
+      photoPage = await photos.listPhotoDrafts(
+        Astro.url.searchParams.get('after') ?? undefined,
+      );
+    }
     collectionPage = await collections.listDrafts(
       Astro.url.searchParams.get('collectionsAfter') ?? undefined,
     );
@@ -88,6 +97,7 @@ if (photos && collections) {
     collectionAfter={collectionPage.nextAfter}
     storageAvailable={available}
     attachmentsAvailable={available && Boolean(env.DRAFT_PHOTOS)}
+    {initialFocus}
   />
   <noscript>
     <p class="notice">

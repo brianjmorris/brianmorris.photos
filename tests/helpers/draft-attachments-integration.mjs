@@ -285,6 +285,28 @@ export async function verifyDraftAttachments(
   );
   assert.deepEqual(Buffer.from(await reopened.arrayBuffer()), jpeg);
 
+  const thumbnail = `${photos}/${ids[0]}/thumbnail`;
+  const signedOutThumbnail = await worker.dispatchFetch(origin + thumbnail);
+  assert.equal(signedOutThumbnail.status, 401);
+  assertPrivate(signedOutThumbnail);
+  const thumbnailPut = (digest) =>
+    send(thumbnail, {
+      method: 'PUT',
+      body: baseJpeg,
+      headers: { 'Content-Type': 'image/jpeg', 'X-Photo-SHA256': digest },
+    });
+  assert.equal((await thumbnailPut(hash(other))).status, 409);
+  assert.equal((await thumbnailPut(hash(jpeg))).status, 204);
+  assert.equal((await thumbnailPut(hash(jpeg))).status, 204);
+  const preview = await send(thumbnail);
+  assert.equal(preview.status, 200);
+  assertPrivate(preview);
+  assert.deepEqual(Buffer.from(await preview.arrayBuffer()), baseJpeg);
+  const previewKey = `draft-jpegs/${(await row(ids[0])).id}/thumbnail`;
+  assert(await bucket.head(previewKey));
+  await cleanup();
+  assert(await bucket.head(previewKey));
+
   const exportMetadataPath = `${photos}/${ids[0]}/export-metadata`;
   const anonymousExport = await worker.dispatchFetch(
     origin + exportMetadataPath,
@@ -346,6 +368,8 @@ export async function verifyDraftAttachments(
   assert.equal((await getDraft(ids[0])).title, ids[0]);
   assert.equal((await getDraft(ids[0])).attachment, 'none');
   assert.equal((await send(url(ids[0]))).status, 404);
+  assert.equal((await send(thumbnail)).status, 404);
+  assert.equal(await bucket.head(previewKey), null);
   assert.equal((await put(ids[1], jpeg)).status, 200);
   const secondKey = `draft-jpegs/${(await row(ids[1])).id}`;
   await bucket.delete(secondKey);

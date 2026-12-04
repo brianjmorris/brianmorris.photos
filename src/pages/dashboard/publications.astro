@@ -6,12 +6,11 @@ import {
   photoPublicationPath,
 } from '../../catalogue/live-photos.ts';
 import { ReleaseRepository } from '../../catalogue/releases.ts';
-import { PhotoPublication } from '../../authoring/photo-publication.ts';
+import { withdrawDashboardPhoto } from '../../authoring/photo-library.ts';
 import {
   collectionError,
   readCollectionBody,
 } from '../../authoring/collections.ts';
-import { invalid } from '../../catalogue/model.ts';
 
 if (!Astro.locals.owner)
   return new Response('Sign-in required.', { status: 403 });
@@ -29,23 +28,7 @@ if (Astro.request.method === 'POST') {
       string,
       string
     >;
-    if (
-      !input.photoId ||
-      !input.requestId ||
-      !/^\d+$/.test(input.baseVersion) ||
-      !/^\d+$/.test(input.revision) ||
-      (input.version !== '' && !/^\d+$/.test(input.version))
-    )
-      invalid('Supply the photo and its current publication.');
-    await new PhotoPublication(env.CATALOGUE, env.DRAFT_PHOTOS).withdraw(
-      input.photoId,
-      input.requestId,
-      Number(input.baseVersion),
-      {
-        revision: Number(input.revision),
-        version: input.version ? Number(input.version) : null,
-      },
-    );
+    await withdrawDashboardPhoto(env.CATALOGUE, env.DRAFT_PHOTOS, input);
     return Astro.redirect('/dashboard/publications?withdrawn=1', 303);
   } catch (cause) {
     const result = collectionError(cause);

@@ -36,6 +36,7 @@ interface Props {
   collectionAfter: string | null;
   storageAvailable: boolean;
   attachmentsAvailable: boolean;
+  initialFocus?: string;
 }
 class ReviewRequestError extends Error {
   constructor(
@@ -97,14 +98,19 @@ export default function PhotoReview(props: Props) {
   );
   const [collections, setCollections] = useState(props.initialCollections);
   const [mode, setMode] = useState<'local' | 'saved'>(
-    props.initialPhotos.some((photo) => photo.attachment === 'attached')
+    props.initialFocus ||
+      props.initialPhotos.some((photo) => photo.attachment === 'attached')
       ? 'saved'
       : 'local',
   );
-  const [selected, setSelected] = useState<string[]>([]),
+  const [selected, setSelected] = useState<string[]>(
+      props.initialFocus ? [props.initialFocus] : [],
+    ),
     [focusId, setFocusId] = useState<string | null>(
-      props.initialPhotos.find((photo) => photo.attachment === 'attached')
-        ?.photoId ?? null,
+      props.initialFocus ??
+        props.initialPhotos.find((photo) => photo.attachment === 'attached')
+          ?.photoId ??
+        null,
     );
   const [chosen, setChosen] = useState<string[]>([]),
     [search, setSearch] = useState('');
@@ -350,6 +356,7 @@ export default function PhotoReview(props: Props) {
             file,
             fileName: file.name,
             hash: preview.hash,
+            thumbnail: preview.thumbnail,
             thumbnailUrl: ownUrl(preview.thumbnail),
             previewUrl: ownUrl(preview.preview),
             width: preview.width,
@@ -511,6 +518,22 @@ export default function PhotoReview(props: Props) {
       );
       attachment = result.status;
       setFailedPreview(null);
+      if (attachment === 'attached' && item.thumbnail && item.hash) {
+        // The original is already saved. A failed extra preview must not
+        // turn a successful attachment into a failed save.
+        await fetch(
+          `/api/owner/photos/${encodeURIComponent(item.photoId)}/thumbnail`,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'image/jpeg',
+              'X-Photo-SHA256': item.hash,
+            },
+            body: item.thumbnail,
+            signal: AbortSignal.timeout(8000),
+          },
+        ).catch(() => {});
+      }
     } catch (cause) {
       if (cause instanceof ReviewRequestError)
         duplicatePhotoId = cause.existingPhotoId;

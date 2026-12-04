@@ -45,6 +45,102 @@ function key(id: string) {
   return draftAttachmentPrefix + id;
 }
 
+const thumbnailLimit = 256 * 1024;
+
+function thumbnailKey(id: string) {
+  return `${key(id)}/thumbnail`;
+}
+
+async function boundedThumbnail(request: Request) {
+  const raw = request.headers.get('Content-Length') ?? '';
+  const size = Number(raw);
+  if (
+    request.headers.get('Content-Type') !== 'image/jpeg' ||
+    !/^\d{1,6}$/.test(raw) ||
+    size < 1 ||
+    size > thumbnailLimit ||
+    !request.body
+  )
+    invalid('Supply a JPEG thumbnail within 256 KiB.');
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(size);
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (received + value.length > size) {
+      await reader.cancel();
+      invalid('The thumbnail length does not match the upload.');
+    }
+    bytes.set(value, received);
+    received += value.length;
+  }
+  if (received !== size)
+    invalid('The thumbnail length does not match the upload.');
+  const header = await inspectJpeg(new Blob([bytes])).catch(() =>
+    invalid('Choose a valid JPEG thumbnail.'),
+  );
+  if (Math.max(header.width, header.height) > 320)
+    invalid('The thumbnail must fit within 320 pixels.');
+  return bytes.buffer;
+}
+
+export async function writeDraftThumbnail(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  photoId: string,
+  request: Request,
+) {
+  const attachment = await repository.get(photoId, Date.now());
+  if (
+    attachment?.state !== 'attached' ||
+    attachment.sha256 !== request.headers.get('X-Photo-SHA256')
+  )
+    throw new CatalogueError('conflict', 'The attached JPEG has changed.');
+  const bytes = await boundedThumbnail(request);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  await bucket.put(thumbnailKey(attachment.id), bytes, {
+    onlyIf: { etagDoesNotMatch: '*' },
+    sha256: Array.from(digest, (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join(''),
+    httpMetadata: { contentType: 'image/jpeg' },
+  });
+  return new Response(null, { status: 204 });
+}
+
+export async function readDraftThumbnail(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  photoId: string,
+) {
+  const attachment = await repository.get(photoId, Date.now());
+  if (attachment?.state !== 'attached')
+    throw new CatalogueError('not_found', 'The thumbnail is unavailable.');
+  const headers = {
+    'Content-Type': 'image/jpeg',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  };
+  const preview = await bucket.get(thumbnailKey(attachment.id));
+  if (preview && preview.size <= thumbnailLimit)
+    return new Response(preview.body, {
+      headers: { ...headers, 'Content-Length': String(preview.size) },
+    });
+
+  // Older attachments may serve a small image directly. Never request the
+  // full original for a card when it exceeds the thumbnail byte budget.
+  if (attachment.byte_length <= thumbnailLimit) {
+    const original = await bucket.get(key(attachment.id));
+    if (original && original.size <= thumbnailLimit) {
+      const bytes = await new Response(original.body).arrayBuffer();
+      const info = await inspectJpeg(new Blob([bytes])).catch(() => null);
+      if (info && Math.max(info.width, info.height) <= 640)
+        return new Response(bytes, { headers });
+    }
+  }
+  throw new CatalogueError('not_found', 'The thumbnail is unavailable.');
+}
+
 function uploadDetails(request: Request) {
   if (request.headers.get('Content-Type') !== 'image/jpeg')
     invalid('Choose a JPEG photograph.');
@@ -275,7 +371,7 @@ export async function removeDraftPhoto(
   const retired = await repository.retire(photoId);
   if (retired) {
     try {
-      await bucket.delete([key(retired.id)]);
+      await bucket.delete([key(retired.id), thumbnailKey(retired.id)]);
       await repository.forgetRetired([retired.id]);
     } catch {
       // Revocation has committed. The retired row remains available for cleanup.
@@ -292,7 +388,7 @@ export async function cleanDraftPhotos(
   await repository.retireExpired(Date.now());
   const retired = await repository.retiredIds();
   if (retired.length) {
-    await bucket.delete(retired.map(key));
+    await bucket.delete(retired.flatMap((id) => [key(id), thumbnailKey(id)]));
     await repository.forgetRetired(retired);
   }
   const page = await bucket.list({
@@ -300,13 +396,11 @@ export async function cleanDraftPhotos(
     limit: 32,
     cursor,
   });
-  const live = await repository.liveIds(
-    page.objects.map((object) =>
-      object.key.slice(draftAttachmentPrefix.length),
-    ),
-  );
+  const attachmentId = (object: { key: string }) =>
+    object.key.slice(draftAttachmentPrefix.length).replace(/\/thumbnail$/, '');
+  const live = await repository.liveIds(page.objects.map(attachmentId));
   const orphaned = page.objects.filter(
-    (object) => !live.has(object.key.slice(draftAttachmentPrefix.length)),
+    (object) => !live.has(attachmentId(object)),
   );
   if (orphaned.length)
     await bucket.delete(orphaned.map((object) => object.key));

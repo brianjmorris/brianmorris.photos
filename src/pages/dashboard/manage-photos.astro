@@ -1,0 +1,584 @@
+---
+import { env } from 'cloudflare:workers';
+import EditorLayout from '../../components/dashboard/EditorLayout.astro';
+import {
+  collectionError,
+  readCollectionBody,
+} from '../../authoring/collections.ts';
+import {
+  savePhotoLibrarySelection,
+  withdrawDashboardPhoto,
+} from '../../authoring/photo-library.ts';
+import {
+  publicationHeaders,
+  photoPublicationPath,
+} from '../../catalogue/live-photos.ts';
+import {
+  photoLibraryFilters,
+  readPhotoLibrary,
+  readPhotoLibraryOptions,
+} from '../../catalogue/photo-library.ts';
+
+if (!Astro.locals.owner)
+  return new Response('Sign-in required.', { status: 403 });
+if (!['GET', 'HEAD', 'POST'].includes(Astro.request.method))
+  return new Response('Method not allowed.', {
+    status: 405,
+    headers: { Allow: 'GET, HEAD, POST' },
+  });
+for (const [name, value] of Object.entries(publicationHeaders()))
+  Astro.response.headers.set(name, value);
+
+const path = '/dashboard/manage-photos';
+const params = new URLSearchParams(Astro.url.search);
+params.delete('action');
+params.delete('saved');
+const urlFor = (values: Record<string, string | null> = {}) => {
+  const next = new URLSearchParams(params);
+  for (const [name, value] of Object.entries(values)) {
+    if (value === null) next.delete(name);
+    else next.set(name, value);
+  }
+  return path + (next.size ? '?' + next.toString() : '');
+};
+
+const saved = Astro.url.searchParams.get('saved') ?? '';
+const action = Astro.url.searchParams.get('action');
+const message =
+  saved === 'withdrawn'
+    ? 'Photo unpublished.'
+    : /^([1-9]|1\d|2[0-4])$/.test(saved)
+      ? `Changes saved to ${saved} ${saved === '1' ? 'photo' : 'photos'}.`
+      : '';
+let error = '';
+let bulk = { photos: [] as string[], tag: '', collection: '' };
+let filters = photoLibraryFilters(new URLSearchParams());
+let page: Awaited<ReturnType<typeof readPhotoLibrary>> = {
+  items: [],
+  next: null,
+};
+let options: Awaited<ReturnType<typeof readPhotoLibraryOptions>> = {
+  tags: [],
+  collections: [],
+};
+let available = false;
+if (env.CATALOGUE) {
+  const db = env.CATALOGUE;
+  try {
+    filters = photoLibraryFilters(params);
+    if (Astro.request.method === 'POST') {
+      try {
+        if (action === 'withdraw') {
+          if (!env.DRAFT_PHOTOS)
+            throw new Error('Publication storage unavailable.');
+          const input = (await readCollectionBody(
+            Astro.request,
+            'form',
+          )) as Record<string, string>;
+          await withdrawDashboardPhoto(db, env.DRAFT_PHOTOS, input);
+          return Astro.redirect(urlFor({ saved: 'withdrawn' }), 303);
+        }
+        const input = (await readCollectionBody(Astro.request, 'form', [
+          'photos',
+        ])) as Partial<typeof bulk>;
+        bulk = {
+          photos: input.photos ?? [],
+          tag: input.tag ?? '',
+          collection: input.collection ?? '',
+        };
+        const count = await savePhotoLibrarySelection(db, bulk);
+        return Astro.redirect(urlFor({ saved: String(count) }), 303);
+      } catch (cause) {
+        const result = collectionError(cause);
+        error = result.message;
+        Astro.response.status = result.status;
+      }
+    }
+    [page, options] = await Promise.all([
+      readPhotoLibrary(db, filters, params.get('after')),
+      readPhotoLibraryOptions(db),
+    ]);
+    available = true;
+  } catch (cause) {
+    const result = collectionError(cause);
+    error =
+      result.status === 503
+        ? 'Manage Photos is temporarily unavailable.'
+        : result.message;
+    Astro.response.status = result.status;
+  }
+} else {
+  error = 'Manage Photos is temporarily unavailable.';
+  Astro.response.status = 503;
+}
+const hasSelection = page.items.some((photo) => photo.draftRevision !== null);
+const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
+---
+
+<EditorLayout title="Manage Photos" compactHeader>
+  <div class="library">
+    <p class="library-import">
+      <a href="/dashboard/photos">Upload JPEGs</a>
+    </p>
+    <form
+      class="library-filters"
+      method="get"
+      action={path}
+      aria-label="Filter photos"
+    >
+      <label>
+        Status
+        <select name="status">
+          <option value="all" selected={filters.status === 'all'}>
+            All photos
+          </option>
+          <option value="draft" selected={filters.status === 'draft'}>
+            Unpublished
+          </option>
+          <option value="published" selected={filters.status === 'published'}>
+            Published
+          </option>
+        </select>
+      </label>
+      <label>
+        Tag
+        <select name="tag">
+          <option value="">Any tag</option>
+          {options.tags.map(({ id, name }) => (
+            <option value={id} selected={filters.tag === id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Collection
+        <select name="collection">
+          <option value="">Any collection</option>
+          {options.collections.map(({ id, name }) => (
+            <option value={id} selected={filters.collection === id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Captured from{' '}
+        <input type="date" name="from" value={filters.from ?? ''} />
+      </label>
+      <label>
+        Captured to <input type="date" name="to" value={filters.to ?? ''} />
+      </label>
+      <div class="filter-actions">
+        <button type="submit">Apply filters</button>
+        <a href={path}>Reset</a>
+      </div>
+    </form>
+    {error && (
+      <p class="notice error" role="alert">
+        {error}
+      </p>
+    )}
+    {!error && message && (
+      <p class="notice" role="status">
+        <span aria-hidden="true">✓ </span>
+        {message}
+      </p>
+    )}
+    {available && (
+      <>
+        {hasSelection && (
+          <form
+            id="library-bulk"
+            class="library-bulk"
+            method="post"
+            action={urlFor()}
+            aria-label="Bulk photo edits"
+          >
+            <div class="bulk-selection">
+              <span
+                data-selection-count
+                role="status"
+                aria-atomic="true"
+              ></span>
+              <button type="button" class="text-action" data-select-page hidden>
+                Select page
+              </button>
+              <button
+                type="button"
+                class="text-action"
+                data-clear-selection
+                hidden
+              >
+                Clear selection
+              </button>
+            </div>
+            <label>
+              Add tag
+              <select name="tag" data-bulk-field>
+                <option value="">Choose a tag</option>
+                {options.tags.map(({ id, name }) => (
+                  <option value={id} selected={bulk.tag === id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Add to collection
+              <select name="collection" data-bulk-field>
+                <option value="">Choose a collection</option>
+                {options.collections.map(({ id, name }) => (
+                  <option value={id} selected={bulk.collection === id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" data-save-photos>
+              Save changes
+            </button>
+          </form>
+        )}
+        {page.items.length ? (
+          <ul class="library-grid" aria-label="Photo results">
+            {page.items.map((photo) => {
+              const title = photo.title || 'Untitled photograph';
+              const editor = `/dashboard/photos?photo=${encodeURIComponent(photo.id)}`;
+              const live = photoPublicationPath(photo.id);
+              const editHref =
+                photo.draftRevision !== null
+                  ? editor
+                  : photo.publication?.version
+                    ? live
+                    : null;
+              const revision = `${photo.id}:${photo.draftRevision}`;
+              return (
+                <li class="library-card">
+                  <div class="library-image">
+                    <span aria-hidden="true">No preview</span>
+                    {photo.thumbnail && (
+                      <img
+                        src={photo.thumbnail}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    )}
+                  </div>
+                  <div class="library-card-body">
+                    {editHref ? (
+                      <a class="photo-title" href={editHref}>
+                        {title}
+                      </a>
+                    ) : (
+                      <strong class="photo-title">{title}</strong>
+                    )}
+                    <div class="photo-meta">
+                      <span>{photo.publication ? 'Published' : 'Draft'}</span>
+                      {photo.publication &&
+                        photo.draftRevision !== null &&
+                        photo.draftRevision !== photo.publication.revision && (
+                          <span>Unpublished changes</span>
+                        )}
+                      {photo.captureDate && (
+                        <time datetime={photo.captureDate}>
+                          {photo.captureDate}
+                        </time>
+                      )}
+                    </div>
+                    {photo.tags.length > 0 && (
+                      <ul class="photo-tags" aria-label="Tags">
+                        {photo.tags.map(({ id, name }) => (
+                          <li>
+                            <a href={urlFor({ tag: id, after: null })}>
+                              {name}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div class="card-actions">
+                      {photo.draftRevision !== null && (
+                        <label>
+                          <input
+                            type="checkbox"
+                            name="photos"
+                            value={revision}
+                            checked={selectedIds.has(photo.id)}
+                            form="library-bulk"
+                            aria-label={`Select ${title}`}
+                          />{' '}
+                          Select
+                        </label>
+                      )}
+                      {photo.publication && env.DRAFT_PHOTOS && (
+                        <form
+                          method="post"
+                          action={urlFor({ action: 'withdraw' })}
+                          data-photo-confirm="Unpublish this photograph and remove its public image links?"
+                        >
+                          <input
+                            type="hidden"
+                            name="photoId"
+                            value={photo.id}
+                          />
+                          <input
+                            type="hidden"
+                            name="version"
+                            value={photo.publication.version ?? ''}
+                          />
+                          <input
+                            type="hidden"
+                            name="revision"
+                            value={photo.publication.revision}
+                          />
+                          <input
+                            type="hidden"
+                            name="baseVersion"
+                            value={photo.publication.baseVersion}
+                          />
+                          <input
+                            type="hidden"
+                            name="requestId"
+                            value={crypto.randomUUID()}
+                          />
+                          <button
+                            type="submit"
+                            class="text-action"
+                            aria-label={`Unpublish ${title}`}
+                          >
+                            Unpublish
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p>No photos match these filters.</p>
+        )}
+        {(params.has('after') || page.next) && (
+          <nav aria-label="Photo pages">
+            {params.has('after') && (
+              <a href={urlFor({ after: null })}>First page</a>
+            )}
+            {page.next && <a href={urlFor({ after: page.next })}>Next page</a>}
+          </nav>
+        )}
+      </>
+    )}
+  </div>
+</EditorLayout>
+
+<script>
+  const bulk = document.querySelector<HTMLFormElement>('#library-bulk');
+  if (bulk) {
+    const checks = [
+      ...document.querySelectorAll<HTMLInputElement>(
+        'input[form="library-bulk"]',
+      ),
+    ];
+    const fields = [
+      ...bulk.querySelectorAll<HTMLSelectElement>('[data-bulk-field]'),
+    ];
+    const label = bulk.querySelector<HTMLElement>('[data-selection-count]')!;
+    const save = bulk.querySelector<HTMLButtonElement>('[data-save-photos]')!;
+    const selectPage =
+      bulk.querySelector<HTMLButtonElement>('[data-select-page]')!;
+    const clear = bulk.querySelector<HTMLButtonElement>(
+      '[data-clear-selection]',
+    )!;
+    function sync() {
+      const count = checks.filter((checkbox) => checkbox.checked).length;
+      label.textContent = `${count} selected`;
+      save.textContent = count
+        ? `Save changes to ${count} ${count === 1 ? 'photo' : 'photos'}`
+        : 'Save changes';
+      save.disabled = !count || !fields.some((field) => field.value);
+      selectPage.disabled = count === checks.length;
+      clear.disabled = !count;
+    }
+    for (const input of [...checks, ...fields])
+      input.addEventListener('change', sync);
+    for (const [button, checked] of [
+      [selectPage, true],
+      [clear, false],
+    ] as const) {
+      button.hidden = false;
+      button.addEventListener('click', () => {
+        checks.forEach((checkbox) => {
+          checkbox.checked = checked;
+        });
+        sync();
+      });
+    }
+    window.addEventListener('pageshow', sync);
+    sync();
+  }
+  for (const form of document.querySelectorAll<HTMLFormElement>(
+    '[data-photo-confirm]',
+  )) {
+    form.addEventListener('submit', (event) => {
+      if (
+        form.dataset.photoConfirm &&
+        !window.confirm(form.dataset.photoConfirm)
+      )
+        event.preventDefault();
+    });
+  }
+  for (const image of document.querySelectorAll<HTMLImageElement>(
+    '.library-image img',
+  )) {
+    image.addEventListener('error', () => {
+      image.hidden = true;
+    });
+    if (image.complete && !image.naturalWidth) image.hidden = true;
+  }
+</script>
+
+<style>
+  .library {
+    --border: #d8dfd4;
+    --muted: #526052;
+  }
+  .library-import {
+    margin: 0 0 1rem;
+  }
+  .library-filters,
+  .library-bulk {
+    display: flex;
+    align-items: end;
+    flex-wrap: wrap;
+    gap: 0.65rem 1rem;
+    border-block-end: 1px solid var(--border);
+    padding-block: 0.75rem 1rem;
+  }
+  .library-filters label,
+  .library-bulk label {
+    flex: 1 1 8.5rem;
+    min-width: 0;
+    margin: 0;
+    font-size: 0.9rem;
+  }
+  .library-filters input,
+  .library-filters select,
+  .library-bulk select {
+    margin-top: 0.25rem;
+  }
+  .library button {
+    margin: 0;
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .filter-actions,
+  .bulk-selection {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .bulk-selection {
+    min-height: 2.5rem;
+  }
+  .bulk-selection > span {
+    min-width: 5rem;
+  }
+  .library-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 13.5rem), 1fr));
+    list-style: none;
+    margin: 1.25rem 0;
+    padding: 0;
+    gap: 0.95rem;
+  }
+  .library-card {
+    position: relative;
+    min-width: 0;
+    background: white;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    overflow: hidden;
+  }
+  .library-image {
+    display: grid;
+    place-items: center;
+    position: relative;
+    aspect-ratio: 4 / 3;
+    background: #e6ebe2;
+    color: var(--muted);
+  }
+  .library-image img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #e6ebe2;
+  }
+  .library-card-body {
+    padding: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .photo-title {
+    font-weight: 650;
+  }
+  a.photo-title::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    aspect-ratio: 4 / 3;
+  }
+  .photo-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.65rem;
+    font-size: 0.82rem;
+    color: var(--muted);
+    margin-block: 0.25rem 0.45rem;
+  }
+  .photo-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.5rem;
+    margin: 0 0 0.45rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.85rem;
+  }
+  .card-actions {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.2rem 0.75rem;
+  }
+  .card-actions label {
+    display: flex;
+    min-height: 2.5rem;
+    align-items: center;
+    gap: 0.3rem;
+    cursor: pointer;
+  }
+  .text-action {
+    color: #315642;
+    background: transparent;
+    padding: 0.5rem 0;
+    min-height: 2.5rem;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  @media (max-width: 42rem) {
+    .library-grid {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
+    }
+    .library-card-body {
+      padding: 0.55rem;
+    }
+  }
+</style>
