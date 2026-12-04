@@ -1,29 +1,67 @@
 ---
+import { env } from 'cloudflare:workers';
+import { publicationHeaders } from '../catalogue/live-photos.ts';
 import PublishedFlow from '../components/PublishedFlow.astro';
+import PublicSearch from '../components/PublicSearch.astro';
 import { MAX_FILTER_TAGS } from '../discovery/contracts.ts';
+import { noIndex } from '../discovery/page-metadata.ts';
 import { browseId } from '../discovery/published.ts';
+import { readSearchResults } from '../discovery/search-catalogue.ts';
+import {
+  emptySearchResults,
+  normalizeSearch,
+  searchQueryLimit,
+} from '../discovery/search.ts';
 import { browseFailure, publicFlowPage } from '../flow/public-page.ts';
 import { scopePath } from '../flow/view.ts';
 
 const raw = Astro.url.searchParams.get('tags');
-if (raw === null) return Astro.redirect('/', 302);
-const tags = raw.split(',');
-if (tags.length > MAX_FILTER_TAGS || tags.some((id) => !browseId(id)))
-  return browseFailure(404);
-const ids = [...new Set(tags)].sort();
-const scope =
-  ids.length === 1
-    ? ({ kind: 'tag', id: ids[0] } as const)
-    : ({ kind: 'tags', ids } as const);
-if (ids.length === 1 || raw !== ids.join(',')) {
-  const query = new URLSearchParams(Astro.url.search);
-  if (scope.kind === 'tag') query.delete('tags');
-  else query.set('tags', ids.join(','));
-  const path = scope.kind === 'tag' ? scopePath(scope) : '/explore';
-  return Astro.redirect(path + (query.size ? '?' + query : ''), 308);
+let page:
+  Exclude<Awaited<ReturnType<typeof publicFlowPage>>, Response> | undefined;
+let results = emptySearchResults();
+let unavailable = false;
+const query = (Astro.url.searchParams.get('q') ?? '').slice(
+  0,
+  searchQueryLimit,
+);
+if (raw === null) {
+  for (const [name, value] of Object.entries(publicationHeaders()))
+    Astro.response.headers.set(name, value);
+  Astro.response.headers.set('X-Robots-Tag', noIndex);
+  if (normalizeSearch(query)) {
+    try {
+      if (env.CATALOGUE && env.DRAFT_PHOTOS)
+        results = await readSearchResults(env.CATALOGUE, query);
+      else unavailable = true;
+    } catch {
+      unavailable = true;
+    }
+    if (unavailable) Astro.response.status = 503;
+  }
+} else {
+  const tags = raw.split(',');
+  if (tags.length > MAX_FILTER_TAGS || tags.some((id) => !browseId(id)))
+    return browseFailure(404);
+  const ids = [...new Set(tags)].sort();
+  const scope =
+    ids.length === 1
+      ? ({ kind: 'tag', id: ids[0] } as const)
+      : ({ kind: 'tags', ids } as const);
+  if (ids.length === 1 || raw !== ids.join(',')) {
+    const params = new URLSearchParams(Astro.url.search);
+    if (scope.kind === 'tag') params.delete('tags');
+    else params.set('tags', ids.join(','));
+    const path = scope.kind === 'tag' ? scopePath(scope) : '/explore';
+    return Astro.redirect(path + (params.size ? '?' + params : ''), 308);
+  }
+  const flow = await publicFlowPage(Astro, scope);
+  if (flow instanceof Response) return flow;
+  page = flow;
 }
-const page = await publicFlowPage(Astro, scope);
-if (page instanceof Response) return page;
 ---
 
-<PublishedFlow {page} />
+{page ? (
+  <PublishedFlow {page} />
+) : (
+  <PublicSearch {query} {results} {unavailable} />
+)}
