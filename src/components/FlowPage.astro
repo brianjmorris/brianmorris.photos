@@ -60,9 +60,13 @@ const next = flowStepHref(state, index, 1);
         Brian Morris
         <span>Photography</span>
       </a>
-      {sample && (
+      {sample ? (
         <a class="flow-preview-label" href="#sample-source">
           Sample photographs
+        </a>
+      ) : (
+        <a class="flow-preview-label" href="/explore">
+          Explore
         </a>
       )}
     </header>

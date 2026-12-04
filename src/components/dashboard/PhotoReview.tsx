@@ -36,6 +36,7 @@ interface Props {
   collectionAfter: string | null;
   storageAvailable: boolean;
   attachmentsAvailable: boolean;
+  initialFocus?: string;
 }
 class ReviewRequestError extends Error {
   constructor(
@@ -87,6 +88,18 @@ function attachmentUrl(photoId: string) {
   return `/api/owner/photos/${encodeURIComponent(photoId)}/attachment`;
 }
 
+function attachmentBytes(item: ReviewItem) {
+  return (item.file?.size ?? 0) + (item.thumbnail?.size ?? 0);
+}
+
+function storageSize(bytes: number) {
+  return new Intl.NumberFormat('en-CA', {
+    style: 'unit',
+    unit: 'byte',
+    unitDisplay: 'long',
+  }).format(bytes);
+}
+
 export default function PhotoReview(props: Props) {
   const [items, setItems] = useState<ReviewItem[]>(
     props.initialPhotos.map((photo) => ({
@@ -97,14 +110,19 @@ export default function PhotoReview(props: Props) {
   );
   const [collections, setCollections] = useState(props.initialCollections);
   const [mode, setMode] = useState<'local' | 'saved'>(
-    props.initialPhotos.some((photo) => photo.attachment === 'attached')
+    props.initialFocus ||
+      props.initialPhotos.some((photo) => photo.attachment === 'attached')
       ? 'saved'
       : 'local',
   );
-  const [selected, setSelected] = useState<string[]>([]),
+  const [selected, setSelected] = useState<string[]>(
+      props.initialFocus ? [props.initialFocus] : [],
+    ),
     [focusId, setFocusId] = useState<string | null>(
-      props.initialPhotos.find((photo) => photo.attachment === 'attached')
-        ?.photoId ?? null,
+      props.initialFocus ??
+        props.initialPhotos.find((photo) => photo.attachment === 'attached')
+          ?.photoId ??
+        null,
     );
   const [chosen, setChosen] = useState<string[]>([]),
     [search, setSearch] = useState('');
@@ -350,6 +368,7 @@ export default function PhotoReview(props: Props) {
             file,
             fileName: file.name,
             hash: preview.hash,
+            thumbnail: preview.thumbnail,
             thumbnailUrl: ownUrl(preview.thumbnail),
             previewUrl: ownUrl(preview.preview),
             width: preview.width,
@@ -511,6 +530,22 @@ export default function PhotoReview(props: Props) {
       );
       attachment = result.status;
       setFailedPreview(null);
+      if (attachment === 'attached' && item.thumbnail && item.hash) {
+        // The original is already saved. A failed extra preview must not
+        // turn a successful attachment into a failed save.
+        await fetch(
+          `/api/owner/photos/${encodeURIComponent(item.photoId)}/thumbnail`,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'image/jpeg',
+              'X-Photo-SHA256': item.hash,
+            },
+            body: item.thumbnail,
+            signal: AbortSignal.timeout(8000),
+          },
+        ).catch(() => {});
+      }
     } catch (cause) {
       if (cause instanceof ReviewRequestError)
         duplicatePhotoId = cause.existingPhotoId;
@@ -821,7 +856,7 @@ export default function PhotoReview(props: Props) {
     if (busy || !props.storageAvailable) return;
     if (
       !window.confirm(
-        'Discard this photo draft? Its edits will be deleted and any private JPEG queued for removal. Any published version stays online.',
+        'Discard this photo draft and remove its private draft files? Any published version stays online.',
       )
     )
       return;
@@ -1064,8 +1099,10 @@ export default function PhotoReview(props: Props) {
                   )}
                   {active.attachment !== 'attached' && active.file && (
                     <p className="small-note">
-                      The private JPEG keeps its embedded metadata, including
-                      any GPS.
+                      Uses up to {storageSize(attachmentBytes(active))} of
+                      private cloud storage for the JPEG and its preview. The
+                      JPEG keeps its embedded metadata, including any GPS. Files
+                      stay attached until you remove them or discard the draft.
                     </p>
                   )}
                   {active.attachmentError && (
@@ -1547,9 +1584,21 @@ export default function PhotoReview(props: Props) {
                       ? 'Attach selected photo'
                       : 'Attach selected photos'}
                 </button>
-                <p className="small-note">
-                  Private JPEGs keep their embedded metadata, including any GPS.
-                </p>
+                {selectedAttachments.length > 0 && (
+                  <p className="small-note">
+                    Uses up to{' '}
+                    {storageSize(
+                      selectedAttachments.reduce(
+                        (bytes, item) => bytes + attachmentBytes(item),
+                        0,
+                      ),
+                    )}{' '}
+                    of private cloud storage for the selected JPEGs and their
+                    previews. JPEGs keep their embedded metadata, including any
+                    GPS. Files stay attached until you remove them or discard
+                    the drafts.
+                  </p>
+                )}
               </>
             )}
             <button

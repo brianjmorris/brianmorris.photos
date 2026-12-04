@@ -22,6 +22,11 @@ import { discoverySource, seedDiscovery } from './helpers/discovery.mjs';
 import { seedCatalogue } from './helpers/catalogue-fixtures.mjs';
 import { attachBrowseFixtures } from './helpers/published-browse.mjs';
 import { readRelatedCollections } from '../src/discovery/related-collections.ts';
+import {
+  readSearchLexicon,
+  readSearchResults,
+} from '../src/discovery/search-catalogue.ts';
+import { findPublicSearch, publicSearchHref } from '../src/discovery/search.ts';
 import { indexingAllowed, jsonLdText } from '../src/discovery/page-metadata.ts';
 import {
   sitemapIndex,
@@ -65,6 +70,29 @@ it('keeps editorial JSON-LD inside its script and requires the canonical host an
   assert(
     !indexingAllowed(new URL('https://example.workers.dev/'), site, 'enabled'),
   );
+});
+
+it('ranks exact names and aliases before normalized word prefixes', () => {
+  const rows = [
+    { kind: 'tag', id: 'prefix', name: 'Tromsø Harbour', count: 10 },
+    {
+      kind: 'tag',
+      id: 'alias',
+      name: 'Northern ports',
+      aliases: ['Tromsø', 'Tromso Harbour'],
+      count: 2,
+    },
+    { kind: 'tag', id: 'exact', name: 'Tromsø', count: 1 },
+    { kind: 'collection', id: 'other', name: 'Harbour at Lofoten', count: 1 },
+  ];
+  const { tag } = findPublicSearch(rows, '  TROMSO  ');
+  assert.deepEqual(
+    tag.map(({ id }) => id),
+    ['exact', 'alias', 'prefix'],
+  );
+  assert.equal(tag[1].matchedAlias, 'Tromsø');
+  assert.equal(findPublicSearch(rows, 'lof har').collection[0].id, 'other');
+  assert.equal(publicSearchHref(rows[3]), '/collections/other');
 });
 
 it('backfills and seeks the live browse projection with indexed, release-bound windows', async (context) => {
@@ -162,6 +190,45 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.deepEqual(await readRelatedCollections(db, selected, 1, ids), []);
     assert.equal(await readRelatedCollections(db, selected, 10000), null);
     assert.deepEqual(await readRelatedCollections(db, legacy.id, 1), []);
+
+    await db
+      .prepare('INSERT INTO tag_public_aliases VALUES (?,1,?,?)')
+      .bind(scoped.id, 'Havné', 'havné')
+      .run();
+    await new CatalogueRepository(db).createTag({
+      name: 'Private search tag',
+    });
+    const lexicon = await readSearchLexicon(db);
+    assert(lexicon.complete);
+    assert.equal(lexicon.version, 1);
+    assert.doesNotMatch(
+      JSON.stringify(lexicon),
+      /Private search tag|Approved collection notes|do-not-project/,
+    );
+    const search = (query) => findPublicSearch(lexicon.entries, query);
+    assert.equal(search('havne').tag[0].id, scoped.id);
+    assert.equal(search('havne').tag[0].matchedAlias, 'Havné');
+    assert.equal(
+      search('published sel').collection[0].id,
+      editorial.collectionId,
+    );
+    assert.equal(search('published sel').collection[0].count, matches.length);
+    const cityResults = search('saint pierre').place;
+    assert.deepEqual(
+      cityResults.map(({ context }) => context),
+      ['East, Canada', 'West, Canada'],
+    );
+    assert.equal(search('saint pierre west').place[0].id, place.id);
+    assert.deepEqual(
+      await readSearchResults(db, 'saint pierre'),
+      search('saint pierre'),
+    );
+    assert.equal(search('fixture').tag.length, 5);
+    context.diagnostic(
+      'Search lexicon gzip bytes on the 1,000-photo fixture: ' +
+        gzipSync(JSON.stringify(lexicon)).length,
+    );
+
     const origin = 'https://brianmorris.photos';
     const sitemap = await sitemapIndex(db, origin);
     const sitemapCount = [...sitemap.matchAll(/<sitemap>/g)].length;
@@ -276,6 +343,11 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.equal(refreshed.photos[0].id, active[1].id);
     assert.equal(refreshed.photos[0].places[0].name, 'New place');
     assert.match(refreshed.photos[0].thumbnail.src, /\/image\/10001\//);
+    assert.equal((await readSearchLexicon(db)).version, 10001);
+    assert.equal(
+      (await readSearchResults(db, 'new place')).place[0].name,
+      'New place',
+    );
     const merged = (
       await Promise.all(
         Array.from({ length: sitemapCount }, (_, i) =>
@@ -293,6 +365,35 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
       (await db.prepare('PRAGMA foreign_key_check').all()).results,
       [],
     );
+    await db
+      .prepare('DELETE FROM published_collections WHERE collection_id=?')
+      .bind(editorial.collectionId)
+      .run();
+    assert.deepEqual(
+      (await readSearchResults(db, 'published sel')).collection,
+      [],
+    );
+
+    // Overflow the browser lexicon and verify that server search reaches the
+    // last page and the following entity type.
+    await db.batch([
+      db.prepare(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1600)
+        INSERT INTO catalogue_browse_places (id,place_key,name,parents)
+        SELECT printf('search-place-%04d',n),printf('search-place-%04d',n),printf('Synthetic Place %04d',n),'[]' FROM seq`),
+      db.prepare(
+        `INSERT INTO catalogue_browse_counts SELECT 'place',id,1 FROM catalogue_browse_places WHERE id GLOB 'search-place-*'`,
+      ),
+    ]);
+    assert.deepEqual(await readSearchLexicon(db), {
+      version: 10001,
+      entries: [],
+      complete: false,
+    });
+    assert.equal(
+      (await readSearchResults(db, 'Synthetic Place 1600')).place[0].id,
+      'search-place-1600',
+    );
+    assert.equal((await readSearchResults(db, 'havne')).tag[0].id, scoped.id);
   } finally {
     await local.close();
   }

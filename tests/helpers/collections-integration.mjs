@@ -34,6 +34,7 @@ export async function verifyCollectionEditor(
     '/dashboard/tags',
     '/dashboard/collections',
     '/dashboard/photos',
+    '/dashboard/manage-photos',
     '/api/owner/tags',
     '/api/owner/tags/search?q=Nippon',
     '/api/owner/collections',
@@ -458,4 +459,53 @@ export async function verifyCollectionEditor(
   );
   assert.equal((await send('/api/owner/collections/missing')).status, 404);
   assert.equal((await collections.getPublished(c.collectionId)).revision, 2);
+
+  const first = await repository.createPhoto();
+  const second = await repository.createPhoto();
+  const dated = await repository.savePhotoMetadataDraft(first.photoId, 1, {
+    title: 'Dated library fixture',
+    capture: { precision: 'date', localDate: '2025-02-03' },
+  });
+  const library = '/dashboard/manage-photos';
+  const datedFilter = `${library}?status=draft&from=2025-02-03&to=2025-02-03`;
+  const grid = await send(datedFilter);
+  assert.equal(grid.status, 200);
+  assertPrivate(grid);
+  const gridHtml = await grid.text();
+  assert.match(gridHtml, /Dated library fixture/);
+  assert(gridHtml.includes(`/dashboard/photos?photo=${first.photoId}`));
+  assert(!gridHtml.includes(second.photoId));
+  assert.equal((await send(`${library}?from=2025-02-30`)).status, 400);
+  assert.equal(
+    (await send(`/dashboard/photos?photo=${first.photoId}`)).status,
+    200,
+  );
+
+  const bulk = new URLSearchParams([
+    ['photos', `${first.photoId}:${dated.revision}`],
+    ['photos', `${second.photoId}:1`],
+    ['collection', c.collectionId],
+  ]);
+  const bulkSaved = await form(library, bulk);
+  assert.equal(bulkSaved.status, 303);
+  assert.equal(bulkSaved.headers.get('location'), `${library}?saved=2`);
+  const match = await send(
+    `${datedFilter}&collection=${c.collectionId}&tag=${tags[0].tagId}`,
+  );
+  assert.equal(match.status, 200);
+  assert.match(await match.text(), /Dated library fixture/);
+  assert.equal((await form(library, bulk)).status, 409);
+
+  const coverDraft = await repository.getPhotoDraft(cover.photoId);
+  await repository.discardPhotoDraft(cover.photoId, coverDraft.revision);
+  const publishedGrid = await send(
+    `${library}?status=published&collection=${c.collectionId}`,
+  );
+  assert.equal(publishedGrid.status, 200);
+  const publishedHtml = await publishedGrid.text();
+  assert(
+    publishedHtml.includes(`/photos/${cover.photoId}`) ||
+      publishedHtml.includes(`value="${cover.photoId}"`),
+  );
+  assert.match(publishedHtml, /Unpublish/);
 }

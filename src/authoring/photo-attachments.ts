@@ -6,8 +6,9 @@ import {
   type DraftCleanupTrigger,
 } from '../catalogue/draft-attachments.ts';
 import { CatalogueError, invalid } from '../catalogue/model.ts';
+import { CatalogueRepository } from '../catalogue/repository.ts';
 import { INPUT_LIMITS, inspectJpeg } from '../photo-review/jpeg-input.ts';
-import { collectionError } from './collections.ts';
+import { collectionError, CollectionRequestError } from './collections.ts';
 
 interface StoredJpeg {
   size: number;
@@ -43,6 +44,122 @@ declare const FixedLengthStream: new (
 
 function key(id: string) {
   return draftAttachmentPrefix + id;
+}
+
+const thumbnailLimit = 256 * 1024;
+
+function thumbnailKey(id: string) {
+  return `${key(id)}/thumbnail`;
+}
+
+async function writeAttachment<T>(
+  repository: DraftAttachmentRepository,
+  attachmentId: string,
+  write: () => Promise<T>,
+) {
+  const writeId = await repository.startWrite(attachmentId, Date.now());
+  if (!writeId)
+    throw new CatalogueError(
+      'conflict',
+      'The attachment was removed or expired.',
+    );
+  try {
+    return await write();
+  } finally {
+    await repository.finishWrite(attachmentId, writeId);
+  }
+}
+
+async function boundedThumbnail(request: Request) {
+  const raw = request.headers.get('Content-Length') ?? '';
+  const size = Number(raw);
+  if (
+    request.headers.get('Content-Type') !== 'image/jpeg' ||
+    !/^\d{1,6}$/.test(raw) ||
+    size < 1 ||
+    size > thumbnailLimit ||
+    !request.body
+  )
+    invalid('Supply a JPEG thumbnail within 256 KiB.');
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(size);
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (received + value.length > size) {
+      await reader.cancel();
+      invalid('The thumbnail length does not match the upload.');
+    }
+    bytes.set(value, received);
+    received += value.length;
+  }
+  if (received !== size)
+    invalid('The thumbnail length does not match the upload.');
+  const header = await inspectJpeg(new Blob([bytes])).catch(() =>
+    invalid('Choose a valid JPEG thumbnail.'),
+  );
+  if (Math.max(header.width, header.height) > 320)
+    invalid('The thumbnail must fit within 320 pixels.');
+  return bytes.buffer;
+}
+
+export async function writeDraftThumbnail(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  photoId: string,
+  request: Request,
+) {
+  const attachment = await repository.get(photoId, Date.now());
+  if (
+    attachment?.state !== 'attached' ||
+    attachment.sha256 !== request.headers.get('X-Photo-SHA256')
+  )
+    throw new CatalogueError('conflict', 'The attached JPEG has changed.');
+  const bytes = await boundedThumbnail(request);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  await writeAttachment(repository, attachment.id, () =>
+    bucket.put(thumbnailKey(attachment.id), bytes, {
+      onlyIf: { etagDoesNotMatch: '*' },
+      sha256: Array.from(digest, (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join(''),
+      httpMetadata: { contentType: 'image/jpeg' },
+    }),
+  );
+  return new Response(null, { status: 204 });
+}
+
+export async function readDraftThumbnail(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  photoId: string,
+) {
+  const attachment = await repository.get(photoId, Date.now());
+  if (attachment?.state !== 'attached')
+    throw new CatalogueError('not_found', 'The thumbnail is unavailable.');
+  const headers = {
+    'Content-Type': 'image/jpeg',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  };
+  const preview = await bucket.get(thumbnailKey(attachment.id));
+  if (preview && preview.size <= thumbnailLimit)
+    return new Response(preview.body, {
+      headers: { ...headers, 'Content-Length': String(preview.size) },
+    });
+
+  // Older attachments may serve a small image directly. Never request the
+  // full original for a card when it exceeds the thumbnail byte budget.
+  if (attachment.byte_length <= thumbnailLimit) {
+    const original = await bucket.get(key(attachment.id));
+    if (original && original.size <= thumbnailLimit) {
+      const bytes = await new Response(original.body).arrayBuffer();
+      const info = await inspectJpeg(new Blob([bytes])).catch(() => null);
+      if (info && Math.max(info.width, info.height) <= 640)
+        return new Response(bytes, { headers });
+    }
+  }
+  throw new CatalogueError('not_found', 'The thumbnail is unavailable.');
 }
 
 function uploadDetails(request: Request) {
@@ -225,8 +342,12 @@ export async function writeDraftPhoto(
       );
     return attachmentStatus('attached');
   }
-  if (!object && upload)
-    object = await storeJpeg(bucket, attachment, upload.body);
+  if (!object && upload) {
+    const pending = attachment;
+    object = await writeAttachment(repository, pending.id, () =>
+      storeJpeg(bucket, pending, upload.body),
+    );
+  }
   if (!object)
     throw new CatalogueError(
       'conflict',
@@ -272,16 +393,60 @@ export async function removeDraftPhoto(
   bucket: DraftPhotoBucket,
   photoId: string,
 ) {
-  const retired = await repository.retire(photoId);
-  if (retired) {
-    try {
-      await bucket.delete([key(retired.id)]);
-      await repository.forgetRetired([retired.id]);
-    } catch {
-      // Revocation has committed. The retired row remains available for cleanup.
-    }
+  await repository.retire(photoId);
+  try {
+    await removeRetiredDraftFiles(repository, bucket, photoId);
+  } catch {
+    // The attachment is no longer available. Retired files stay eligible for cleanup.
   }
   return attachmentStatus('none');
+}
+
+async function removeRetiredDraftFiles(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  photoId: string,
+) {
+  try {
+    const retired = await repository.retiredIds(photoId);
+    if (retired.length) {
+      const keys = retired.flatMap((id) => [key(id), thumbnailKey(id)]);
+      await bucket.delete(keys);
+      const objects = await Promise.all(keys.map((key) => bucket.head(key)));
+      if (objects.some((object) => object !== null))
+        throw new Error('A retired draft file is still stored.');
+      await repository.forgetRetired(retired);
+    }
+    if (!(await repository.hasRetired(photoId))) return;
+  } catch {
+    // Preserve the retired rows until deletion can be confirmed.
+  }
+  throw new CollectionRequestError(
+    503,
+    'Draft file removal is pending. Retry in Manage Photos.',
+  );
+}
+
+export async function discardDraftPhoto(
+  db: CatalogueDatabase | undefined,
+  bucket: DraftPhotoBucket | undefined,
+  photoId: string,
+  expectedRevision: number,
+) {
+  if (!db || !bucket)
+    throw new CollectionRequestError(
+      503,
+      'Private photo storage is unavailable. Try again.',
+    );
+  await new CatalogueRepository(db).discardPhotoDraft(
+    photoId,
+    expectedRevision,
+  );
+  await removeRetiredDraftFiles(
+    new DraftAttachmentRepository(db),
+    bucket,
+    photoId,
+  );
 }
 
 export async function cleanDraftPhotos(
@@ -292,7 +457,7 @@ export async function cleanDraftPhotos(
   await repository.retireExpired(Date.now());
   const retired = await repository.retiredIds();
   if (retired.length) {
-    await bucket.delete(retired.map(key));
+    await bucket.delete(retired.flatMap((id) => [key(id), thumbnailKey(id)]));
     await repository.forgetRetired(retired);
   }
   const page = await bucket.list({
@@ -300,13 +465,11 @@ export async function cleanDraftPhotos(
     limit: 32,
     cursor,
   });
-  const live = await repository.liveIds(
-    page.objects.map((object) =>
-      object.key.slice(draftAttachmentPrefix.length),
-    ),
-  );
+  const attachmentId = (object: { key: string }) =>
+    object.key.slice(draftAttachmentPrefix.length).replace(/\/thumbnail$/, '');
+  const live = await repository.liveIds(page.objects.map(attachmentId));
   const orphaned = page.objects.filter(
-    (object) => !live.has(object.key.slice(draftAttachmentPrefix.length)),
+    (object) => !live.has(attachmentId(object)),
   );
   if (orphaned.length)
     await bucket.delete(orphaned.map((object) => object.key));

@@ -1,0 +1,186 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import {
+  normalizeSearch,
+  publicSearchDetail,
+  publicSearchHref,
+  searchGroups,
+  searchQueryLimit,
+  type SearchResults,
+} from '../discovery/search.ts';
+
+interface Props {
+  query: string;
+  results: SearchResults;
+  unavailable: boolean;
+}
+
+const { query, results, unavailable } = Astro.props;
+const count = Object.values(results).flat().length;
+const searched = !!normalizeSearch(query);
+---
+
+<BaseLayout
+  title="Explore · Brian Morris Photography"
+  description="Search published places, collections and tags."
+>
+  <div class="explore" data-search>
+    <a class="search-back" href="/">
+      ← All photographs
+    </a>
+    <h1>Explore</h1>
+    <form role="search" action="/explore" method="get">
+      <label for="catalogue-search">Search places, collections and tags</label>
+      <div class="search-controls">
+        <input
+          type="search"
+          id="catalogue-search"
+          name="q"
+          value={query}
+          maxlength={searchQueryLimit}
+          autocomplete="off"
+        />
+        <button type="submit">Search</button>
+      </div>
+    </form>
+    <p
+      class="search-status"
+      role="status"
+      aria-atomic="true"
+      data-search-status
+    >
+      {unavailable
+        ? 'Search is temporarily unavailable. Try again.'
+        : searched && !count
+          ? 'No matching places, collections or tags.'
+          : ''}
+    </p>
+    <div class="search-results" data-search-results>
+      {searchGroups.map(({ kind, label }) => (
+        <section
+          aria-labelledby={`search-${kind}`}
+          data-group={kind}
+          hidden={!results[kind].length}
+        >
+          <h2 id={`search-${kind}`}>{label}</h2>
+          <ul>
+            {results[kind].map((result) => (
+              <li>
+                <a href={publicSearchHref(result)}>
+                  <span>{result.name}</span>
+                  <small>{publicSearchDetail(result)}</small>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </div>
+</BaseLayout>
+
+<script>
+  import '../flow/public-search.ts';
+</script>
+
+<style>
+  .explore {
+    --accent: #405b38;
+    --line: #cbcfc3;
+    --muted: #555e51;
+  }
+
+  .search-back {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--accent);
+    text-underline-offset: 0.2em;
+  }
+
+  h1 {
+    margin: 0.5rem 0 1.75rem;
+    font-family: Georgia, serif;
+  }
+
+  label {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+  }
+
+  .search-controls {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  input,
+  button {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    border-radius: 0.3rem;
+    padding: 0.55rem 0.8rem;
+    font: inherit;
+  }
+
+  input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--line);
+    background: #fdfcf8;
+    color: inherit;
+  }
+
+  button {
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: white;
+    cursor: pointer;
+  }
+
+  .explore :global(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+
+  .search-status {
+    margin: 0.55rem 0 0;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+
+  .search-results h2 {
+    margin: 1.5rem 0 0.35rem;
+    font-size: 1rem;
+  }
+
+  .search-results ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .search-results :global(li) {
+    border-top: 1px solid var(--line);
+  }
+
+  .search-results :global(a) {
+    display: grid;
+    min-height: 2.75rem;
+    align-content: center;
+    padding: 0.4rem 0.55rem;
+    color: inherit;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .search-results :global(a:hover) {
+    background: #e9ede3;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+
+  .search-results :global(small) {
+    color: var(--muted);
+  }
+</style>

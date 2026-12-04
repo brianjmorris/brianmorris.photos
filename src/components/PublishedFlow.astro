@@ -42,6 +42,9 @@ const { state, name, notes, metadata, links, related } = page;
       </ul>
     )}
     {notes && <p>{notes}</p>}
+    <p>
+      <a href="/explore">Explore</a>
+    </p>
     {state.scope.kind !== 'all' && (
       <p>
         <a href="/">All photographs</a>
