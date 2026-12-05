@@ -22,6 +22,7 @@ import {
 } from '../../photo-review/model.ts';
 import { previewFile } from '../../photo-review/preview.ts';
 import DerivativePreview from './DerivativePreview.tsx';
+import { ownerPhotoAssetPath } from '../../catalogue/live-photos.ts';
 import PhotoCaptureEditor, { OriginalCapture } from './PhotoCaptureEditor.tsx';
 import PhotoProcessingLog from './PhotoProcessingLog.tsx';
 import TagPicker, { type ChosenTag } from './TagPicker.tsx';
@@ -111,7 +112,9 @@ export default function PhotoReview(props: Props) {
   const [collections, setCollections] = useState(props.initialCollections);
   const [mode, setMode] = useState<'local' | 'saved'>(
     props.initialFocus ||
-      props.initialPhotos.some((photo) => photo.attachment === 'attached')
+      props.initialPhotos.some(
+        (photo) => photo.ready || photo.attachment === 'attached',
+      )
       ? 'saved'
       : 'local',
   );
@@ -120,8 +123,9 @@ export default function PhotoReview(props: Props) {
     ),
     [focusId, setFocusId] = useState<string | null>(
       props.initialFocus ??
-        props.initialPhotos.find((photo) => photo.attachment === 'attached')
-          ?.photoId ??
+        props.initialPhotos.find(
+          (photo) => photo.ready || photo.attachment === 'attached',
+        )?.photoId ??
         null,
     );
   const [chosen, setChosen] = useState<string[]>([]),
@@ -163,9 +167,14 @@ export default function PhotoReview(props: Props) {
     active?.attachment === 'attached' && props.attachmentsAvailable
       ? attachmentUrl(active.photoId)
       : undefined;
-  const previewUrl =
-    active?.previewUrl ??
-    (storedPreview !== failedPreview ? storedPreview : undefined);
+  const previewUrl = active?.ready
+    ? ownerPhotoAssetPath(
+        active.photoId,
+        active.ready.version,
+        active.ready.digest,
+      )
+    : (active?.previewUrl ??
+      (storedPreview !== failedPreview ? storedPreview : undefined));
   const selection = items.filter((item) => selected.includes(item.photoId));
   const picked = collections.filter((collection) =>
     chosen.includes(collection.collectionId),
@@ -191,7 +200,7 @@ export default function PhotoReview(props: Props) {
     .join(',');
   const unsaved = selection.filter((item) => !item.saved);
   const selectedAttachments = selection.filter(
-    (item) => item.file && item.attachment !== 'attached',
+    (item) => item.file && !item.ready && item.attachment !== 'attached',
   );
   const activePosition = active ? visible.indexOf(active) : -1;
   const searchText = search.toLocaleLowerCase();
@@ -1044,7 +1053,7 @@ export default function PhotoReview(props: Props) {
                   </button>
                 )}
               </div>
-              {active.saved && props.attachmentsAvailable && (
+              {active.saved && props.attachmentsAvailable && !active.ready && (
                 <div className="draft-attachment">
                   <span className="small-note">
                     {uploading === active.photoId
@@ -1179,13 +1188,28 @@ export default function PhotoReview(props: Props) {
                 </button>
               )}
               <PhotoProcessingLog events={processing?.[active.photoId] ?? []} />
-              {storedPreview && (
+              {(storedPreview || active.ready) && (
                 <DerivativePreview
                   key={active.photoId}
                   photoId={active.photoId}
                   revision={active.revision}
                   source={storedPreview}
                   disabled={busy}
+                  onReady={(ready) =>
+                    setItems((current) =>
+                      current.map((item) =>
+                        item.photoId === active.photoId &&
+                        item.ready?.version !== ready.version
+                          ? {
+                              ...item,
+                              ready,
+                              attachment: 'none',
+                              attachmentError: undefined,
+                            }
+                          : item,
+                      ),
+                    )
+                  }
                 />
               )}
               <div className="batch-toolbar">
@@ -1631,7 +1655,7 @@ export default function PhotoReview(props: Props) {
                 Remove this photograph from the local batch
               </button>
             )}
-            {active?.saved && (
+            {active?.saved && !active.ready && (
               <button
                 type="button"
                 className="text-button"

@@ -47,6 +47,14 @@ export function publicationAssetPath(
   return `${photoPublicationPath(id)}/image/${version}/${sha256}`;
 }
 
+export function ownerPhotoAssetPath(
+  id: string,
+  version: number,
+  digest: string,
+) {
+  return `/api/owner/photos/${encodeURIComponent(id)}/publication/${version}/${digest}`;
+}
+
 export async function readLivePhoto(db: CatalogueDatabase, id: string) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) return null;
   const row = await db
@@ -85,14 +93,15 @@ export async function readLivePhotoAsset(
   // Only the currently selected publication for this photo may serve objects.
   return db
     .prepare(
-      `SELECT json_extract(asset.value,'$.bytes') AS bytes FROM catalogue_live_photos l
+      `SELECT json_extract(asset.value,'$.bytes') AS bytes,
+    coalesce(json_extract(j.plan_json,'$.assetVersion'),l.version) AS asset_version FROM catalogue_live_photos l
     JOIN catalogue_photo_release_jobs j ON j.version=l.version AND j.photo_id=l.photo_id
     JOIN published_photos p ON p.photo_id=l.photo_id AND p.photo_revision=json_extract(j.plan_json,'$.snapshot.revision')
     JOIN json_each(j.plan_json,'$.snapshot.variants') asset
     WHERE l.photo_id=? AND l.version=? AND json_extract(asset.value,'$.sha256')=?`,
     )
     .bind(id, version, digest)
-    .first<{ bytes: number }>();
+    .first<{ bytes: number; asset_version: number }>();
 }
 
 export async function listLivePhotos(db: CatalogueDatabase, after = '') {

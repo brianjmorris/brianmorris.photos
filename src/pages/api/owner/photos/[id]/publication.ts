@@ -9,6 +9,7 @@ import {
   publishRequest,
 } from '../../../../../authoring/photo-publication.ts';
 import { invalid } from '../../../../../catalogue/model.ts';
+import { text } from '../../../../../catalogue/validation.ts';
 
 export async function publicationResponse(
   owner: unknown,
@@ -50,15 +51,52 @@ export const POST: APIRoute = ({ locals, request, params }) =>
     if (!input || typeof input !== 'object' || !('action' in input))
       invalid('Supply a publication action.');
     const id = params.id!;
-    if (input.action === 'prepare')
-      return Response.json(await service.prepare(id, publishRequest(input)));
-    if (input.action === 'finish' || input.action === 'publish') {
+    if (input.action === 'prepare' || input.action === 'prepare-processing')
+      return Response.json(
+        await service.prepare(
+          id,
+          publishRequest(input),
+          input.action === 'prepare-processing',
+        ),
+      );
+    if (
+      input.action === 'finish' ||
+      input.action === 'publish' ||
+      input.action === 'save-ready'
+    ) {
       if (!('version' in input) || typeof input.version !== 'number')
         invalid('Supply the prepared release version.');
       if (input.action === 'publish')
         return Response.json(await service.activate(id, input.version));
+      if (input.action === 'save-ready')
+        return Response.json(await service.saveReady(id, input.version));
       await service.finish(id, input.version);
       return Response.json(await service.preview(id, input.version));
+    }
+    if (input.action === 'publish-ready') {
+      if (
+        !('requestId' in input) ||
+        typeof input.requestId !== 'string' ||
+        !('baseVersion' in input) ||
+        typeof input.baseVersion !== 'number' ||
+        !('revision' in input) ||
+        typeof input.revision !== 'number' ||
+        !('version' in input) ||
+        typeof input.version !== 'number' ||
+        !('altText' in input) ||
+        typeof input.altText !== 'string'
+      )
+        invalid('Supply the verified image set and current photo revision.');
+      return Response.json(
+        await service.publishReady(
+          id,
+          input.requestId,
+          input.baseVersion,
+          input.revision,
+          input.version,
+          text(input.altText, 1000) ?? '',
+        ),
+      );
     }
     if (input.action === 'withdraw') {
       if (

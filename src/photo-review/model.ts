@@ -12,6 +12,7 @@ export interface ReviewDraft {
   title: string | null;
   tags: ReviewTag[];
   attachment: 'none' | 'pending' | 'attached';
+  ready?: { version: number; digest: string };
 }
 export interface ReviewCollection {
   collectionId: string;

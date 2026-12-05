@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyStorageInventory } from './helpers/storage-inventory-integration.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -641,6 +642,7 @@ describe('private request boundary', () => {
         headers,
         assertPrivate,
       );
+      await verifyStorageInventory(configured, bucket, headers, assertPrivate);
     } finally {
       await configured.dispose();
     }

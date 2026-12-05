@@ -6,7 +6,9 @@ import {
   type DraftCleanupTrigger,
 } from '../catalogue/draft-attachments.ts';
 import { CatalogueError, invalid } from '../catalogue/model.ts';
+import { publicationAssetKey } from '../catalogue/live-photos.ts';
 import { CatalogueRepository } from '../catalogue/repository.ts';
+import type { InventoryBucket } from '../catalogue/storage-inventory.ts';
 import { INPUT_LIMITS, inspectJpeg } from '../photo-review/jpeg-input.ts';
 import { collectionError, CollectionRequestError } from './collections.ts';
 
@@ -15,7 +17,7 @@ interface StoredJpeg {
   checksums: { sha256?: ArrayBuffer };
 }
 
-export interface DraftPhotoBucket {
+export interface DraftPhotoBucket extends InventoryBucket {
   head(key: string): Promise<StoredJpeg | null>;
   get(
     key: string,
@@ -31,11 +33,6 @@ export interface DraftPhotoBucket {
     },
   ): Promise<StoredJpeg | null>;
   delete(keys: string[]): Promise<void>;
-  list(options: { prefix: string; limit: number; cursor?: string }): Promise<
-    {
-      objects: { key: string }[];
-    } & ({ truncated: false } | { truncated: true; cursor: string })
-  >;
 }
 
 declare const FixedLengthStream: new (
@@ -52,7 +49,7 @@ function thumbnailKey(id: string) {
   return `${key(id)}/thumbnail`;
 }
 
-async function writeAttachment<T>(
+export async function writeAttachment<T>(
   repository: DraftAttachmentRepository,
   attachmentId: string,
   write: () => Promise<T>,
@@ -303,13 +300,18 @@ export async function writeDraftPhoto(
   const upload = request.method === 'PUT' ? uploadDetails(request) : null;
   let attachment: DraftAttachment | null;
   if (upload) {
-    const { exists, own, duplicate } = await repository.reserve(
+    const { exists, own, duplicate, ready } = await repository.reserve(
       photoId,
       upload.sha256,
       upload.size,
       Date.now(),
     );
     if (!exists) throw new CatalogueError('not_found', 'Draft unavailable.');
+    if (ready)
+      throw new CatalogueError(
+        'conflict',
+        'This photo already has a verified image set.',
+      );
     if (duplicate && duplicate !== photoId) {
       return Response.json(
         {
@@ -402,21 +404,15 @@ export async function removeDraftPhoto(
   return attachmentStatus('none');
 }
 
-async function removeRetiredDraftFiles(
+export async function removeRetiredDraftFiles(
   repository: DraftAttachmentRepository,
   bucket: DraftPhotoBucket,
   photoId: string,
 ) {
   try {
     const retired = await repository.retiredIds(photoId);
-    if (retired.length) {
-      const keys = retired.flatMap((id) => [key(id), thumbnailKey(id)]);
-      await bucket.delete(keys);
-      const objects = await Promise.all(keys.map((key) => bucket.head(key)));
-      if (objects.some((object) => object !== null))
-        throw new Error('A retired draft file is still stored.');
-      await repository.forgetRetired(retired);
-    }
+    if (retired.length)
+      await deleteRetiredAttachments(repository, bucket, retired);
     if (!(await repository.hasRetired(photoId))) return;
   } catch {
     // Preserve the retired rows until deletion can be confirmed.
@@ -425,6 +421,28 @@ async function removeRetiredDraftFiles(
     503,
     'Draft file removal is pending. Retry in Manage Photos.',
   );
+}
+
+async function deleteRetiredAttachments(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  retired: string[],
+) {
+  const abandoned = await repository.retiredProcessingAssets(retired);
+  const keys = [
+    ...retired.flatMap((id) => [key(id), thumbnailKey(id)]),
+    ...abandoned.map(({ photo_id, version, digest }) =>
+      publicationAssetKey(photo_id, version, digest),
+    ),
+  ];
+  for (let first = 0; first < keys.length; first += 24) {
+    const batch = keys.slice(first, first + 24);
+    await bucket.delete(batch);
+    const objects = await Promise.all(batch.map((key) => bucket.head(key)));
+    if (objects.some((object) => object !== null))
+      throw new Error('A retired draft file is still stored.');
+  }
+  await repository.forgetRetired(retired);
 }
 
 export async function discardDraftPhoto(
@@ -456,10 +474,8 @@ export async function cleanDraftPhotos(
 ) {
   await repository.retireExpired(Date.now());
   const retired = await repository.retiredIds();
-  if (retired.length) {
-    await bucket.delete(retired.flatMap((id) => [key(id), thumbnailKey(id)]));
-    await repository.forgetRetired(retired);
-  }
+  if (retired.length)
+    await deleteRetiredAttachments(repository, bucket, retired);
   const page = await bucket.list({
     prefix: draftAttachmentPrefix,
     limit: 32,

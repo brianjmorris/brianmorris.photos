@@ -39,11 +39,13 @@ export default function DerivativePreview({
   revision,
   source,
   disabled,
+  onReady,
 }: {
   photoId: string;
   revision: number;
-  source: string;
+  source?: string;
   disabled: boolean;
+  onReady: (ready: { version: number; digest: string }) => void;
 }) {
   const [placement, setPlacement] = useState<PlacementChoice>('auto');
   const [preview, setPreview] = useState<Preview>();
@@ -93,6 +95,7 @@ export default function DerivativePreview({
   }
 
   async function prepare(reencode: boolean) {
+    if (!source) return;
     await run(
       reencode ? 'Preparing JPEGs…' : 'Applying metadata…',
       async (signal) => {
@@ -167,91 +170,99 @@ export default function DerivativePreview({
   return (
     <details className="derivative-preview">
       <summary>Watermarked sizes</summary>
-      <div className="derivative-controls">
-        <label>
-          Watermark placement
-          <select
-            value={placement}
-            disabled={!!working || disabled}
-            onChange={(event) =>
-              setPlacement(event.currentTarget.value as PlacementChoice)
-            }
-          >
-            <option value="auto">Automatic</option>
-            {watermarkPlacements.map((position) => (
-              <option key={position}>{position}</option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="secondary"
-          onClick={() => void prepare(true)}
-          disabled={
-            disabled ||
-            !!working ||
-            (preview !== undefined && nextPlacement === preview.placement)
-          }
-        >
-          {preview ? 'Apply placement' : 'Prepare image sizes'}
-        </button>
-        {working && (
-          <button type="button" className="text-button" onClick={cancel}>
-            Cancel preparation
-          </button>
-        )}
-      </div>
-      <DerivativeMetadataFields
-        fields={metadata}
-        captureDate={captureDate}
-        disabled={disabled || !!working}
-        canApply={changedMetadata}
-        onChange={editMetadata}
-        onLoad={() => void loadSavedDetails()}
-        onApply={() => void prepare(false)}
-      />
-      {working && <p role="status">{working}</p>}
-      {error && <p role="alert">{error}</p>}
-      {preview && largest && (
-        <div aria-live="polite">
-          <p>
-            Suggested placement: {preview.suggestedPlacement}. Preview
-            placement: {preview.placement}.
-          </p>
-          <img
-            className="derivative-image"
-            src={largest.url}
-            width={largest.width}
-            height={largest.height}
-            alt="Photo with its baked-in watermark"
-          />
-          {changedMetadata ? (
-            <p>Apply JPEG metadata to update the downloads.</p>
-          ) : (
-            <>
-              <ul>
-                {preview.variants.map((variant) => (
-                  <li key={variant.filename}>
-                    <a href={variant.url} download={variant.filename}>
-                      Download {variant.width} × {variant.height} JPEG
-                    </a>{' '}
-                    <span>({Math.ceil(variant.bytes / 1024)} KB)</span>
-                  </li>
+      {source && (
+        <>
+          <div className="derivative-controls">
+            <label>
+              Watermark placement
+              <select
+                value={placement}
+                disabled={!!working || disabled}
+                onChange={(event) =>
+                  setPlacement(event.currentTarget.value as PlacementChoice)
+                }
+              >
+                <option value="auto">Automatic</option>
+                {watermarkPlacements.map((position) => (
+                  <option key={position}>{position}</option>
                 ))}
-              </ul>
-              <a href={preview.manifestUrl} download="photo-derivatives.json">
-                Download processing manifest
-              </a>
-            </>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void prepare(true)}
+              disabled={
+                disabled ||
+                !!working ||
+                (preview !== undefined && nextPlacement === preview.placement)
+              }
+            >
+              {preview ? 'Apply placement' : 'Prepare image sizes'}
+            </button>
+            {working && (
+              <button type="button" className="text-button" onClick={cancel}>
+                Cancel preparation
+              </button>
+            )}
+          </div>
+          <DerivativeMetadataFields
+            fields={metadata}
+            captureDate={captureDate}
+            disabled={disabled || !!working}
+            canApply={changedMetadata}
+            onChange={editMetadata}
+            onLoad={() => void loadSavedDetails()}
+            onApply={() => void prepare(false)}
+          />
+          {working && <p role="status">{working}</p>}
+          {error && <p role="alert">{error}</p>}
+          {preview && largest && (
+            <div aria-live="polite">
+              <p>
+                Suggested placement: {preview.suggestedPlacement}. Preview
+                placement: {preview.placement}.
+              </p>
+              <img
+                className="derivative-image"
+                src={largest.url}
+                width={largest.width}
+                height={largest.height}
+                alt="Photo with its baked-in watermark"
+              />
+              {changedMetadata ? (
+                <p>Apply JPEG metadata to update the downloads.</p>
+              ) : (
+                <>
+                  <ul>
+                    {preview.variants.map((variant) => (
+                      <li key={variant.filename}>
+                        <a href={variant.url} download={variant.filename}>
+                          Download {variant.width} × {variant.height} JPEG
+                        </a>{' '}
+                        <span>({Math.ceil(variant.bytes / 1024)} KB)</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <a
+                    href={preview.manifestUrl}
+                    download="photo-derivatives.json"
+                  >
+                    Download processing manifest
+                  </a>
+                </>
+              )}
+            </div>
           )}
-        </div>
+        </>
       )}
       <PhotoPublicationControls
         photoId={photoId}
         revision={revision}
         disabled={disabled || !!working}
+        onReady={onReady}
         inputs={
-          ready
+          source && ready
             ? {
                 sourceSha256: prepared.current!.sourceSha256,
                 metadata,
