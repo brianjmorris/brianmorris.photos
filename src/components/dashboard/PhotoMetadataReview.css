@@ -23,6 +23,13 @@
   color: #526052;
 }
 
+.metadata-review fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .metadata-review-photo {
   display: flex;
   gap: 1rem;
@@ -54,7 +61,7 @@
   border-bottom: 1px solid #e1e8df;
 }
 
-.metadata-review td:last-child {
+.metadata-review td:nth-child(3) {
   background: #f2f7f1;
 }
 
@@ -71,6 +78,11 @@
   color: #31523e;
   font-size: 0.75rem;
   line-height: 1.4;
+}
+
+.metadata-review .metadata-saved-value {
+  margin-top: 0.4rem;
+  white-space: pre-wrap;
 }
 
 .metadata-review .metadata-field-action {

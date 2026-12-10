@@ -6,6 +6,7 @@ import { PhotoPublication } from '../../src/authoring/photo-publication.ts';
 import {
   publicationAssetKey,
   publicationAssetPath,
+  readLivePhoto,
 } from '../../src/catalogue/live-photos.ts';
 import {
   createExportMetadata,
@@ -874,11 +875,51 @@ export async function verifyPhotoPublication(
     Buffer.from(await (await send(originalPath)).arrayBuffer()),
     readySource,
   );
+  const reviewPath = `/api/owner/photos/${ingest.photoId}/metadata`;
+  assert.equal((await publicGet(reviewPath)).status, 401);
+  const galleryBefore = await readLivePhoto(database, ingest.photoId);
+  const beforeReview = await (await send(reviewPath)).json();
+  const saveMetadata = (input) =>
+    send(reviewPath, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  const changes = {
+    expectedRevision: beforeReview.revision,
+    caption: 'Reviewed gallery caption',
+    location: 'Reviewed harbour',
+    tags: { ids: [tag.tagId], names: ['Test alias', 'Reviewed tag'] },
+  };
+  const reviewSaved = await saveMetadata(changes);
+  assert.equal(reviewSaved.status, 200, await reviewSaved.clone().text());
+  const reviewed = await reviewSaved.json();
+  assert.equal(reviewed.revision, edited.revision + 1);
+  assert.equal(reviewed.current.caption, changes.caption);
+  assert.equal(reviewed.current.location, changes.location);
+  const reviewedTags = reviewed.tags.map(({ name }) => name);
+  assert.deepEqual(reviewedTags, ['Reviewed tag', tag.name]);
+  assert.equal(
+    (
+      await saveMetadata({
+        ...changes,
+        caption: 'Stale edit',
+        tags: { ids: [], names: ['Stale new tag'] },
+      })
+    ).status,
+    409,
+  );
+  assert.equal(await catalogue.findDraftTag('Stale new tag'), null);
+  assert.deepEqual(await (await send(reviewPath)).json(), reviewed);
+  assert.deepEqual(
+    await readLivePhoto(database, ingest.photoId),
+    galleryBefore,
+  );
   const replacementPublished = await readyAction({
     ...publishReady,
     requestId: randomUUID(),
     baseVersion: replacedStatus.baseVersion,
-    revision: edited.revision,
+    revision: reviewed.revision,
     version: replacement,
   });
   assert.equal(
@@ -887,6 +928,15 @@ export async function verifyPhotoPublication(
     await replacementPublished.clone().text(),
   );
   const nextRelease = await replacementPublished.json();
+  const approved = (await readLivePhoto(database, ingest.photoId)).snapshot;
+  assert.equal(approved.metadata.caption, changes.caption);
+  assert.equal(approved.metadata.place, changes.location);
+  assert.deepEqual(approved.tags.map(({ name }) => name).sort(), reviewedTags);
+  const galleryPage = await publicGet('/photos/' + ingest.photoId);
+  assert.equal(galleryPage.status, 200);
+  const galleryHtml = await galleryPage.text();
+  assert.match(galleryHtml, /Reviewed gallery caption/);
+  assert.match(galleryHtml, /Reviewed harbour/);
   const replacementPublic = publicationAssetPath(
     ingest.photoId,
     nextRelease.version,

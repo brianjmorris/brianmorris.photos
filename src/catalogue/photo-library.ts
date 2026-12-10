@@ -113,7 +113,8 @@ export async function readPhotoLibrary(
       (SELECT version FROM catalogue_active_release WHERE singleton=1) AS base_version,
       coalesce(draft.title,nullif(json_extract(ready_job.plan_json,'$.snapshot.metadata.title'),''),
         nullif(json_extract(job.plan_json,'$.snapshot.metadata.title'),''),public.title) AS title,
-      CASE WHEN draft.photo_id IS NOT NULL THEN nullif(trim(draft.caption),'')
+      CASE WHEN gallery.caption IS NOT NULL THEN nullif(gallery.caption,'')
+        WHEN draft.photo_id IS NOT NULL THEN nullif(trim(draft.caption),'')
         ELSE coalesce(nullif(trim(json_extract(ready_job.plan_json,'$.snapshot.metadata.caption')),''),
           nullif(trim(json_extract(job.plan_json,'$.snapshot.metadata.caption')),''),nullif(trim(public.caption),''))
       END AS caption,
@@ -131,6 +132,7 @@ export async function readPhotoLibrary(
     LEFT JOIN photo_ready_sets ready ON ready.photo_id=p.id
     LEFT JOIN catalogue_photo_release_jobs ready_job ON ready_job.version=ready.version
     LEFT JOIN photo_metadata_drafts draft ON draft.photo_id=p.id AND draft.photo_revision=p.draft_revision
+    LEFT JOIN photo_gallery_drafts gallery ON gallery.photo_id=p.id
     LEFT JOIN photo_metadata_public public ON public.photo_id=p.id AND public.photo_revision=pub.photo_revision
     LEFT JOIN photo_draft_attachments attachment ON attachment.photo_id=p.id AND attachment.state='attached'
     WHERE ((?1='all' AND (p.draft_revision IS NOT NULL OR pub.photo_id IS NOT NULL OR ${pendingRemoval}))
