@@ -1,0 +1,183 @@
+.metadata-review {
+  box-sizing: border-box;
+  width: min(54rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: clamp(1rem, 3vw, 1.75rem);
+  border: 1px solid #d8dfd4;
+  border-radius: 0.9rem;
+  background: #fff;
+  color: #26382d;
+}
+
+.metadata-review::backdrop {
+  background: #14302080;
+}
+
+.metadata-review h2,
+.metadata-review h3,
+.metadata-review p {
+  margin: 0;
+}
+
+.metadata-review p {
+  color: #526052;
+}
+
+.metadata-review-photo {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin-block: 1.1rem;
+}
+
+.metadata-review-photo img {
+  object-fit: contain;
+  background: #eef3ee;
+  border-radius: 0.35rem;
+}
+
+.metadata-review table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.metadata-review th:first-child {
+  width: 20%;
+}
+
+.metadata-review :is(th, td) {
+  padding: 0.7rem 0.45rem;
+  vertical-align: top;
+  border-bottom: 1px solid #e1e8df;
+}
+
+.metadata-review td:last-child {
+  background: #f2f7f1;
+}
+
+.metadata-review td[colspan] {
+  background: transparent;
+}
+
+.metadata-review .metadata-provenance {
+  display: inline-block;
+  margin-top: 0.4rem;
+  padding: 0.18rem 0.45rem;
+  border-radius: 0.35rem;
+  background: #e8f0e8;
+  color: #31523e;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.metadata-review .metadata-field-action {
+  display: block;
+  margin-top: 0.45rem;
+  padding: 0.35rem 0.55rem;
+  background: transparent;
+  color: var(--dashboard-green);
+  border: 1px solid #a6bfae;
+  font-size: 0.8rem;
+}
+
+.metadata-suggested-value {
+  white-space: pre-line;
+}
+
+.metadata-tags ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.65rem;
+  padding: 0;
+  list-style: none;
+}
+
+.metadata-review .metadata-tag {
+  display: grid;
+  gap: 0.1rem;
+  margin: 0;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid #bdcdbf;
+  border-radius: 0.5rem;
+  background: #edf4ed;
+  color: #274534;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.metadata-tag small {
+  font-size: 0.72rem;
+}
+
+.metadata-review .metadata-tag[data-source='suggested'] {
+  border-color: #8c9f58;
+  background: #e8efd6;
+  color: #3c4c22;
+}
+
+.metadata-review .metadata-tag[data-state='offered'] {
+  border-style: dashed;
+  background: #f8faef;
+}
+
+.metadata-review .metadata-tag[data-source='new'] {
+  background: #e3eff6;
+  border-color: #95b7cd;
+  color: #24495e;
+}
+
+.metadata-review .metadata-tag[data-state='removed'] {
+  background: #f7eeec;
+  border-color: #d4ada5;
+  color: #70473f;
+}
+
+.metadata-tag[data-state='removed'] span {
+  text-decoration: line-through;
+}
+
+.metadata-tag-entry {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.metadata-review .metadata-tag-entry input {
+  width: min(100%, 17rem);
+  min-width: 0;
+}
+
+.metadata-tag-entry button {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.metadata-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.metadata-review footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+
+.metadata-review footer button:last-child {
+  margin-inline-start: auto;
+}
+
+.metadata-review button:disabled,
+.metadata-review-open:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

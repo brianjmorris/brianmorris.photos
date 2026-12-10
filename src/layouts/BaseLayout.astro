@@ -27,7 +27,7 @@ const { title, description, metadata } = Astro.props;
     )}
   </head>
   <body>
-    <main>
+    <main class="base-main">
       <slot />
     </main>
   </body>
@@ -46,10 +46,8 @@ const { title, description, metadata } = Astro.props;
     margin: 0;
   }
 
-  main {
-    max-width: 48rem;
-    margin-inline: auto;
-    padding: clamp(2rem, 8vw, 6rem) 1.5rem;
+  .base-main {
+    padding: clamp(2rem, 5vw, 5rem) clamp(1rem, 4vw, 4rem);
   }
 
   h1 {

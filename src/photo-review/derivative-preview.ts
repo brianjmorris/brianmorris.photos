@@ -9,11 +9,14 @@ import {
   type ExportMetadataFields,
 } from './derivative-metadata.ts';
 import { INPUT_LIMITS } from './jpeg-input.ts';
+import { isHeicType } from './heic-input.ts';
 
 export async function prepareDraftDerivatives(
   url: string,
   placement: DerivativeRequest['placement'],
   signal: AbortSignal,
+  onWatermarking?: () => void,
+  strictImport = false,
 ): Promise<PreparedDerivatives> {
   const response = await fetch(url, {
     credentials: 'same-origin',
@@ -26,7 +29,7 @@ export async function prepareDraftDerivatives(
   const length = Number(response.headers.get('Content-Length'));
   if (
     !response.ok ||
-    contentType !== 'image/jpeg' ||
+    (contentType !== 'image/jpeg' && !isHeicType(contentType)) ||
     !sourceSha256 ||
     !/^[0-9a-f]{64}$/.test(sourceSha256) ||
     !Number.isInteger(length) ||
@@ -35,12 +38,30 @@ export async function prepareDraftDerivatives(
   ) {
     await response.body?.cancel();
     throw new Error(
-      'Could not read the private JPEG. Check the attachment and your sign-in.',
+      'Could not read the private photo. Check the attachment and your sign-in.',
     );
   }
   const image = await response.blob();
   if (image.size !== length)
-    throw new Error('The private JPEG download was incomplete.');
+    throw new Error('The private photo download was incomplete.');
+  return prepareDerivatives(
+    image,
+    sourceSha256,
+    placement,
+    signal,
+    onWatermarking,
+    strictImport,
+  );
+}
+
+export function prepareDerivatives(
+  image: Blob,
+  sourceSha256: string,
+  placement: DerivativeRequest['placement'],
+  signal: AbortSignal,
+  onWatermarking?: () => void,
+  strictImport = false,
+): Promise<PreparedDerivatives> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = new Worker(
@@ -67,7 +88,13 @@ export async function prepareDraftDerivatives(
     };
     worker.onmessage = ({
       data,
-    }: MessageEvent<PreparedDerivatives | { error: string }>) => {
+    }: MessageEvent<
+      PreparedDerivatives | { error: string } | { stage: 'watermarking' }
+    >) => {
+      if ('stage' in data) {
+        onWatermarking?.();
+        return;
+      }
       stop();
       if ('error' in data) reject(new Error(data.error));
       else resolve(data);
@@ -76,6 +103,7 @@ export async function prepareDraftDerivatives(
       image,
       sourceSha256,
       placement,
+      strictImport,
     } satisfies DerivativeRequest);
   });
 }

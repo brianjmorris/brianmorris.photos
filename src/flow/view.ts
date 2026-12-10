@@ -146,7 +146,7 @@ export function photoSources(photo: FlowPhoto) {
     ...largest,
     src: photo.images[0].src,
     srcset: photo.images.map(({ src, width }) => `${src} ${width}w`).join(', '),
-    sizes: `(max-width: 42rem) min(calc(100vw - 2rem), calc(clamp(15rem, min(49svh, (100vw - 2rem) * 0.82), 31rem) * ${ratio})), min(calc(100vw - 5rem), 77.5rem, calc(clamp(16rem, 66svh, 44rem) * ${ratio}))`,
+    sizes: `(max-width: 42rem) min(calc(100vw - 2rem), calc(clamp(15rem, min(49svh, (100vw - 2rem) * 0.82), 31rem) * ${ratio})), min(calc(100vw - 2 * clamp(1rem, 3vw, 4rem)), calc(clamp(16rem, 70svh, 64rem) * ${ratio}))`,
   };
 }
 

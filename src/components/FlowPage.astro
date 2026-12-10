@@ -20,8 +20,16 @@ interface Props {
   notes: string;
   metadata?: PageMetadata;
   related?: RelatedCollection[];
+  collectionTags?: { id: string; name: string }[];
 }
-const { state, name, notes, metadata, related = [] } = Astro.props;
+const {
+  state,
+  name,
+  notes,
+  metadata,
+  related = [],
+  collectionTags = [],
+} = Astro.props;
 const { scope, photos, index, boundaries } = state;
 const sample = scope.kind === 'sample';
 const photo = photos[index];
@@ -65,8 +73,8 @@ const next = flowStepHref(state, index, 1);
           Sample photographs
         </a>
       ) : (
-        <a class="flow-preview-label" href="/explore">
-          Explore
+        <a class="flow-explore" href="/explore">
+          Explore <span aria-hidden="true">↗</span>
         </a>
       )}
     </header>
@@ -179,6 +187,20 @@ const next = flowStepHref(state, index, 1);
         <section class="flow-notes" aria-labelledby="collection-name">
           <h2 id="collection-name">{name}</h2>
           {notes && <p>{notes}</p>}
+          {scope.kind === 'tags' && collectionTags.length > 0 && (
+            <ul class="flow-tags" aria-label="Collection tags">
+              {collectionTags.map(({ id, name }) => (
+                <li>
+                  <a
+                    data-collection-tag={id}
+                    href={photoHref(tagScope(scope, id), photo.id)}
+                  >
+                    {name}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
       {!sample && <RelatedCollections items={related} photoId={photo.id} />}

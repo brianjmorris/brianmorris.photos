@@ -1,6 +1,6 @@
 ---
 import { env } from 'cloudflare:workers';
-import BaseLayout from '../../layouts/BaseLayout.astro';
+import EditorLayout from '../../components/dashboard/EditorLayout.astro';
 import {
   listLivePhotos,
   photoPublicationPath,
@@ -45,12 +45,7 @@ const { version: base } = await new ReleaseRepository(env.CATALOGUE).active();
 const next = photos.length > 24 ? photos[23].id : null;
 ---
 
-<BaseLayout
-  title="Published photographs"
-  description="Manage published photographs."
->
-  <a href="/dashboard">Dashboard</a>
-  <h1>Published photographs</h1>
+<EditorLayout title="Published photographs">
   {error && <p role="alert">{error}</p>}
   {Astro.url.searchParams.has('withdrawn') && (
     <p role="status">Photo unpublished.</p>
@@ -87,7 +82,7 @@ const next = photos.length > 24 ? photos[23].id : null;
       Next photographs
     </a>
   )}
-</BaseLayout>
+</EditorLayout>
 <script>
   document.querySelectorAll('form').forEach((form) =>
     form.addEventListener('submit', (event) => {

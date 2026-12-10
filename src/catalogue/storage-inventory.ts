@@ -1,6 +1,7 @@
 import type { CatalogueDatabase } from './d1.ts';
 
 export const storageCategories = [
+  'originals',
   'draftSources',
   'draftPreviews',
   'pendingUploads',
@@ -101,14 +102,20 @@ async function classifyDrafts(
     .prepare(
       `SELECT json_extract(ref.value,'$.key') AS key,
       CASE
+        WHEN original.attachment_id IS NOT NULL THEN 'originals'
         WHEN a.state='retired' OR (a.state='pending' AND a.expires_at<=?2) THEN 'pendingRemoval'
         WHEN a.state='pending' THEN 'pendingUploads'
         WHEN json_extract(ref.value,'$.thumbnail') THEN 'draftPreviews'
         ELSE 'draftSources'
       END AS category
     FROM json_each(?1) ref
-    JOIN photo_draft_attachments a ON a.id=json_extract(ref.value,'$.id')
-      AND (json_extract(ref.value,'$.thumbnail') OR a.byte_length=json_extract(ref.value,'$.size'))`,
+    LEFT JOIN photo_private_originals original ON original.attachment_id=json_extract(ref.value,'$.id')
+      AND NOT json_extract(ref.value,'$.thumbnail')
+    LEFT JOIN photo_draft_attachments a ON a.id=json_extract(ref.value,'$.id')
+    WHERE CASE
+      WHEN original.attachment_id IS NOT NULL THEN original.byte_length=json_extract(ref.value,'$.size')
+      ELSE a.id IS NOT NULL AND (json_extract(ref.value,'$.thumbnail') OR a.byte_length=json_extract(ref.value,'$.size'))
+    END`,
     )
     .bind(JSON.stringify(refs), Date.now())
     .all<ClassifiedKey>();
@@ -132,6 +139,12 @@ async function classifyVariants(
           WHERE old.photo_id=j.photo_id
             AND coalesce(json_extract(old.plan_json,'$.assetVersion'),old.version)=j.version
         ) THEN 'retained'
+        WHEN json_extract(j.plan_json,'$.replacesReadyVersion') IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM photo_ready_sets current
+            WHERE current.photo_id=j.photo_id
+              AND current.version=json_extract(j.plan_json,'$.replacesReadyVersion')
+          ) THEN 'staged'
         WHEN attachment.state='retired' THEN 'pendingRemoval'
         WHEN json_extract(j.plan_json,'$.processing')=1 AND attachment.id IS NULL THEN 'unaccounted'
         ELSE 'staged'

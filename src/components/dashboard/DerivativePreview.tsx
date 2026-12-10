@@ -37,12 +37,14 @@ interface Preview {
 export default function DerivativePreview({
   photoId,
   revision,
+  hasTags,
   source,
   disabled,
   onReady,
 }: {
   photoId: string;
   revision: number;
+  hasTags: boolean;
   source?: string;
   disabled: boolean;
   onReady: (ready: { version: number; digest: string }) => void;
@@ -259,6 +261,7 @@ export default function DerivativePreview({
       <PhotoPublicationControls
         photoId={photoId}
         revision={revision}
+        hasTags={hasTags}
         disabled={disabled || !!working}
         onReady={onReady}
         inputs={

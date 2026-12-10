@@ -21,6 +21,14 @@ import {
   type ReviewTag,
 } from '../../photo-review/model.ts';
 import { previewFile } from '../../photo-review/preview.ts';
+import {
+  attachmentUrl,
+  request,
+  reviewRequest,
+  ReviewRequestError,
+  uploadDraftJpeg,
+  uploadDraftThumbnail,
+} from '../../photo-review/requests.ts';
 import DerivativePreview from './DerivativePreview.tsx';
 import { ownerPhotoAssetPath } from '../../catalogue/live-photos.ts';
 import PhotoCaptureEditor, { OriginalCapture } from './PhotoCaptureEditor.tsx';
@@ -39,56 +47,6 @@ interface Props {
   attachmentsAvailable: boolean;
   initialFocus?: string;
 }
-class ReviewRequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly existingPhotoId?: string,
-  ) {
-    super(message);
-  }
-}
-async function request<T>(url: string, body?: unknown): Promise<T> {
-  return reviewRequest<T>(
-    url,
-    body === undefined
-      ? undefined
-      : {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        },
-  );
-}
-async function reviewRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    redirect: 'error',
-    ...init,
-  });
-  const type = response.headers.get('content-type') ?? '';
-  if (!type.includes('application/json'))
-    throw new ReviewRequestError(
-      'Your sign-in may have expired. Keep this tab open and sign in again in another tab.',
-      response.status,
-    );
-  const data = await response.json();
-  if (!response.ok)
-    throw new ReviewRequestError(
-      data.error ?? 'Draft details could not be saved. Try again.',
-      response.status,
-      typeof data.existingPhotoId === 'string'
-        ? data.existingPhotoId
-        : undefined,
-    );
-  return data as T;
-}
-
-function attachmentUrl(photoId: string) {
-  return `/api/owner/photos/${encodeURIComponent(photoId)}/attachment`;
-}
-
 function attachmentBytes(item: ReviewItem) {
   return (item.file?.size ?? 0) + (item.thumbnail?.size ?? 0);
 }
@@ -200,8 +158,13 @@ export default function PhotoReview(props: Props) {
     .join(',');
   const unsaved = selection.filter((item) => !item.saved);
   const selectedAttachments = selection.filter(
-    (item) => item.file && !item.ready && item.attachment !== 'attached',
+    (item) =>
+      item.file && item.hash && !item.ready && item.attachment !== 'attached',
   );
+  const canSaveWithPhotos =
+    props.storageAvailable &&
+    props.attachmentsAvailable &&
+    selectedAttachments.length > 0;
   const activePosition = active ? visible.indexOf(active) : -1;
   const searchText = search.toLocaleLowerCase();
   const shownCollections = collections.filter(
@@ -492,7 +455,7 @@ export default function PhotoReview(props: Props) {
         }),
       );
       setNotice(
-        `Tags added to ${selection.length} ${selection.length === 1 ? 'photograph' : 'photographs'}.${unsaved.length ? ' Save the new draft details when ready.' : ''}`,
+        `Tags added to ${selection.length} ${selection.length === 1 ? 'photograph' : 'photographs'}.${unsaved.length ? ' Save the drafts with their photos when ready.' : ''}`,
       );
       for (const item of selection)
         logProcessing(
@@ -522,39 +485,19 @@ export default function PhotoReview(props: Props) {
     let attachment = item.attachment;
     setUploading(item.photoId);
     try {
-      const result = await reviewRequest<{ status: 'attached' | 'none' }>(
-        attachmentUrl(item.photoId),
-        {
-          method,
-          ...(method === 'PUT'
-            ? {
-                body: item.file,
-                headers: {
-                  'Content-Type': 'image/jpeg',
-                  'X-Photo-SHA256': item.hash!,
-                },
-              }
-            : {}),
-        },
-      );
+      if (method === 'PUT' && (!item.file || !item.hash))
+        throw new Error('Choose the original JPEG before attaching it.');
+      const result =
+        method === 'PUT'
+          ? await uploadDraftJpeg(item.photoId, item.file!, item.hash!)
+          : await reviewRequest<{ status: 'attached' | 'none' }>(
+              attachmentUrl(item.photoId),
+              { method },
+            );
       attachment = result.status;
       setFailedPreview(null);
-      if (attachment === 'attached' && item.thumbnail && item.hash) {
-        // The original is already saved. A failed extra preview must not
-        // turn a successful attachment into a failed save.
-        await fetch(
-          `/api/owner/photos/${encodeURIComponent(item.photoId)}/thumbnail`,
-          {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'image/jpeg',
-              'X-Photo-SHA256': item.hash,
-            },
-            body: item.thumbnail,
-            signal: AbortSignal.timeout(8000),
-          },
-        ).catch(() => {});
-      }
+      if (attachment === 'attached' && item.thumbnail && item.hash)
+        await uploadDraftThumbnail(item.photoId, item.thumbnail, item.hash);
     } catch (cause) {
       if (cause instanceof ReviewRequestError)
         duplicatePhotoId = cause.existingPhotoId;
@@ -625,21 +568,18 @@ export default function PhotoReview(props: Props) {
     }
   }
 
-  async function saveDrafts(withPhotos = false) {
-    if (
-      busy ||
-      (!unsaved.length && (!withPhotos || !selectedAttachments.length))
-    )
-      return;
+  async function saveDraftsWithPhotos() {
+    if (busy || !canSaveWithPhotos) return;
+    const newDrafts = selectedAttachments.filter((item) => !item.saved);
     resetMessages();
     setBusy(true);
     try {
-      if (unsaved.length) {
+      if (newDrafts.length) {
         const result = await request<{ items: ReviewDraft[] }>(
           '/api/owner/photos',
-          draftDetails(unsaved),
+          draftDetails(newDrafts),
         );
-        if (result.items.length !== unsaved.length)
+        if (result.items.length !== newDrafts.length)
           throw new Error(
             'Some draft details could not be confirmed. Retry with the same selection.',
           );
@@ -647,12 +587,6 @@ export default function PhotoReview(props: Props) {
         for (const item of result.items)
           logProcessing(item.photoId, 'Saved the draft title and tags.');
         setTagSearchVersion((version) => version + 1);
-      }
-      if (!withPhotos) {
-        setNotice(
-          `${unsaved.length} draft ${unsaved.length === 1 ? 'saved' : 'drafts saved'}${unsaved.length === 1 ? ' without a photo.' : ' without photos.'}`,
-        );
-        return;
       }
       const errors: string[] = [];
       for (const [index, item] of selectedAttachments.entries()) {
@@ -671,7 +605,7 @@ export default function PhotoReview(props: Props) {
         `${count} ${count === 1 ? 'photo attached' : 'photos attached'}.${errors.length ? ' Draft details are saved. Retry the photos that need attention.' : ''}`,
       );
     } catch (cause) {
-      for (const item of unsaved)
+      for (const item of newDrafts)
         logProcessing(item.photoId, 'Draft save could not be confirmed.');
       setError(
         cause instanceof Error
@@ -897,9 +831,9 @@ export default function PhotoReview(props: Props) {
     <div className="photo-review" aria-busy={busy}>
       <div className="review-intro">
         <div>
+          <h1 id="dashboard-title">Photograph review</h1>
           <p>
-            Choose JPEGs to review. Photos upload only when you save with photos
-            or attach one to a draft.
+            JPEGs stay on this device until you save or attach them to a draft.
           </p>
         </div>
         <button
@@ -908,7 +842,7 @@ export default function PhotoReview(props: Props) {
           onClick={() => input.current?.click()}
           disabled={busy}
         >
-          ＋ Choose JPEGs
+          Upload Photos
         </button>
         <input
           className="sr-only"
@@ -935,6 +869,12 @@ export default function PhotoReview(props: Props) {
           Draft storage is unavailable. You can review local files here; saving
           details and loading collections will be available when storage
           reconnects.
+        </p>
+      )}
+      {props.storageAvailable && !props.attachmentsAvailable && (
+        <p className="review-warning">
+          Photo storage is unavailable. You can review local JPEGs and save them
+          as drafts when storage reconnects.
         </p>
       )}
       {error && (
@@ -1112,6 +1052,7 @@ export default function PhotoReview(props: Props) {
                       private cloud storage for the JPEG and its preview. The
                       JPEG keeps its embedded metadata, including any GPS. Files
                       stay attached until you remove them or discard the draft.
+                      Save as Ready keeps the original in private storage.
                     </p>
                   )}
                   {active.attachmentError && (
@@ -1193,6 +1134,7 @@ export default function PhotoReview(props: Props) {
                   key={active.photoId}
                   photoId={active.photoId}
                   revision={active.revision}
+                  hasTags={active.tags.length > 0}
                   source={storedPreview}
                   disabled={busy}
                   onReady={(ready) =>
@@ -1307,17 +1249,9 @@ export default function PhotoReview(props: Props) {
               </h2>
               <p>
                 {mode === 'local'
-                  ? 'Choose up to 30 JPEGs. Review them together, add tags, and save the draft details when ready.'
-                  : 'Drafts you save will appear here. Choose local files to begin a batch.'}
+                  ? 'Review up to 30 JPEGs together, add tags, and save them as drafts.'
+                  : 'Drafts you save will appear here.'}
               </p>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => input.current?.click()}
-                disabled={busy}
-              >
-                Choose local photographs
-              </button>
               <p className="small-note">
                 JPEG · Up to 40 MiB and 60 MP per file
               </p>
@@ -1356,10 +1290,11 @@ export default function PhotoReview(props: Props) {
               </h2>
               <span className="small-note">Up to 30</span>
             </div>
-            <p className="small-note">
-              Use the checkboxes to choose which photographs receive tags.
-              Opening a preview keeps your selection.
-            </p>
+            {!selection.length && (
+              <p className="small-note">
+                Use the photo checkboxes to select a batch.
+              </p>
+            )}
             {active && !active.saved && (
               <label className="draft-title">
                 Title for this photograph{' '}
@@ -1380,7 +1315,7 @@ export default function PhotoReview(props: Props) {
                 />
               </label>
             )}
-            {!!selection.length && (
+            {coverage.some((tag) => tag.count > 0) && (
               <>
                 <h3>Existing tags</h3>
                 <div className="tag-list">
@@ -1396,11 +1331,6 @@ export default function PhotoReview(props: Props) {
                         </small>
                       </span>
                     ))}
-                  {!coverage.some((tag) => tag.count > 0) && (
-                    <p className="small-note">
-                      No tags yet on the selected photographs.
-                    </p>
-                  )}
                 </div>
               </>
             )}
@@ -1420,62 +1350,70 @@ export default function PhotoReview(props: Props) {
                 Select photographs to apply these tags.
               </p>
             )}
-            <h3>Add to Collection</h3>
-            <p className="small-note">
-              Choose collections to add their required tags. Existing tags are
-              kept.
-            </p>
-            <label className="collection-search">
-              Find a collection
-              <input
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Name or defining tags"
-                disabled={busy}
-              />
-            </label>
-            <div className="collection-options">
-              {shownCollections.map((collection) => (
-                <label
-                  className="collection-option"
-                  key={collection.collectionId}
-                >
+            {collections.length > 0 ? (
+              <details className="review-collections">
+                <summary>
+                  Add to collection
+                  {chosen.length > 0 && ` (${chosen.length} selected)`}
+                </summary>
+                <label className="collection-search">
+                  Find a collection
                   <input
-                    type="checkbox"
-                    checked={chosen.includes(collection.collectionId)}
-                    onChange={() =>
-                      setChosen((current) =>
-                        current.includes(collection.collectionId)
-                          ? current.filter(
-                              (id) => id !== collection.collectionId,
-                            )
-                          : [...current, collection.collectionId],
-                      )
-                    }
-                    disabled={
-                      busy ||
-                      (!chosen.includes(collection.collectionId) &&
-                        chosen.length >= 30)
-                    }
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Name or defining tags"
+                    disabled={busy}
                   />
-                  <span>
-                    <strong>{collection.name ?? 'Unnamed collection'}</strong>
-                    <small>
-                      {collection.tags.map((tag) => tag.name).join(' + ')}
-                    </small>
-                  </span>
                 </label>
-              ))}
-              {!shownCollections.length && (
+                <div className="collection-options">
+                  {shownCollections.map((collection) => (
+                    <label
+                      className="collection-option"
+                      key={collection.collectionId}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={chosen.includes(collection.collectionId)}
+                        onChange={() =>
+                          setChosen((current) =>
+                            current.includes(collection.collectionId)
+                              ? current.filter(
+                                  (id) => id !== collection.collectionId,
+                                )
+                              : [...current, collection.collectionId],
+                          )
+                        }
+                        disabled={
+                          busy ||
+                          (!chosen.includes(collection.collectionId) &&
+                            chosen.length >= 30)
+                        }
+                      />
+                      <span>
+                        <strong>
+                          {collection.name ?? 'Unnamed collection'}
+                        </strong>
+                        <small>
+                          {collection.tags.map((tag) => tag.name).join(' + ')}
+                        </small>
+                      </span>
+                    </label>
+                  ))}
+                  {!shownCollections.length && (
+                    <p className="small-note">
+                      No matching collections in the loaded pages.
+                    </p>
+                  )}
+                </div>
+              </details>
+            ) : (
+              !collectionAfter && (
                 <p className="small-note">
-                  {search
-                    ? 'No matching collections in the loaded pages.'
-                    : 'No collections loaded yet.'}{' '}
                   <a href="/dashboard/collections">Manage collections</a>
                 </p>
-              )}
-            </div>
+              )
+            )}
             {collectionAfter && (
               <button
                 type="button"
@@ -1531,74 +1469,68 @@ export default function PhotoReview(props: Props) {
               {selection.length === 1 ? 'photograph' : 'photographs'}
             </button>
           </section>
-          {active && (
-            <section className="inspector-section">
-              <h3>This photograph’s tags</h3>
-              <div className="tag-list">
-                {active.tags.map((tag) => (
-                  <span className="tag-chip" key={tag.tagId}>
-                    {tag.name}
-                  </span>
-                ))}
-                {active.proposedTags?.map((name) => (
-                  <button
-                    type="button"
-                    key={name}
-                    className="tag-chip proposed"
-                    disabled={busy}
-                    aria-label={`Remove proposed tag ${name} from this photograph`}
-                    onClick={() =>
-                      setItems((current) =>
-                        current.map((item) =>
-                          item.photoId === active.photoId
-                            ? {
-                                ...item,
-                                proposedTags: item.proposedTags?.filter(
-                                  (value) => value !== name,
-                                ),
-                              }
-                            : item,
-                        ),
-                      )
-                    }
-                  >
-                    {name}
-                    <small>New · Pending save</small> ×
-                  </button>
-                ))}
-                {!active.tags.length && !active.proposedTags?.length && (
-                  <span className="small-note">No tags yet</span>
+          {active &&
+            (active.tags.length > 0 || !!active.proposedTags?.length) && (
+              <section className="inspector-section">
+                <h3>This photograph’s tags</h3>
+                <div className="tag-list">
+                  {active.tags.map((tag) => (
+                    <span className="tag-chip" key={tag.tagId}>
+                      {tag.name}
+                    </span>
+                  ))}
+                  {active.proposedTags?.map((name) => (
+                    <button
+                      type="button"
+                      key={name}
+                      className="tag-chip proposed"
+                      disabled={busy}
+                      aria-label={`Remove proposed tag ${name} from this photograph`}
+                      onClick={() =>
+                        setItems((current) =>
+                          current.map((item) =>
+                            item.photoId === active.photoId
+                              ? {
+                                  ...item,
+                                  proposedTags: item.proposedTags?.filter(
+                                    (value) => value !== name,
+                                  ),
+                                }
+                              : item,
+                          ),
+                        )
+                      }
+                    >
+                      {name}
+                      <small>New · Pending save</small> ×
+                    </button>
+                  ))}
+                </div>
+                <h3>Matching loaded collections</h3>
+                <ul className="matching-collections">
+                  {matchingCollections(active.tags, collections).map(
+                    (collection) => (
+                      <li key={collection.collectionId}>
+                        {collectionLabel(collection)}
+                      </li>
+                    ),
+                  )}
+                </ul>
+                {!matchingCollections(active.tags, collections).length && (
+                  <p className="small-note">
+                    No matches among the loaded collections.
+                  </p>
                 )}
-              </div>
-              <h3>Matching loaded collections</h3>
-              <ul className="matching-collections">
-                {matchingCollections(active.tags, collections).map(
-                  (collection) => (
-                    <li key={collection.collectionId}>
-                      {collectionLabel(collection)}
-                    </li>
-                  ),
-                )}
-              </ul>
-              {!matchingCollections(active.tags, collections).length && (
-                <p className="small-note">
-                  No matches among the loaded collections.
-                </p>
-              )}
-            </section>
-          )}
+              </section>
+            )}
           <section className="inspector-section save-section">
             {props.attachmentsAvailable && (
               <>
                 <button
                   type="button"
                   className="primary full-width"
-                  disabled={
-                    busy ||
-                    !selectedAttachments.length ||
-                    !props.storageAvailable
-                  }
-                  onClick={() => void saveDrafts(true)}
+                  disabled={busy || !canSaveWithPhotos}
+                  onClick={() => void saveDraftsWithPhotos()}
                 >
                   {unsaved.length || !selectedAttachments.length
                     ? selectedAttachments.length === 1
@@ -1609,42 +1541,26 @@ export default function PhotoReview(props: Props) {
                       : 'Attach selected photos'}
                 </button>
                 {selectedAttachments.length > 0 && (
-                  <p className="small-note">
-                    Uses up to{' '}
-                    {storageSize(
-                      selectedAttachments.reduce(
-                        (bytes, item) => bytes + attachmentBytes(item),
-                        0,
-                      ),
-                    )}{' '}
-                    of private cloud storage for the selected JPEGs and their
-                    previews. JPEGs keep their embedded metadata, including any
-                    GPS. Files stay attached until you remove them or discard
-                    the drafts.
-                  </p>
+                  <details className="small-note attachment-size">
+                    <summary>
+                      Private storage · up to{' '}
+                      {storageSize(
+                        selectedAttachments.reduce(
+                          (bytes, item) => bytes + attachmentBytes(item),
+                          0,
+                        ),
+                      )}
+                    </summary>
+                    <p>
+                      JPEGs and previews stay attached until you remove them or
+                      discard the drafts. JPEGs retain embedded metadata,
+                      including GPS. Save as Ready keeps each original in
+                      private storage.
+                    </p>
+                  </details>
                 )}
               </>
             )}
-            <button
-              type="button"
-              className={
-                props.attachmentsAvailable
-                  ? 'secondary full-width'
-                  : 'primary full-width'
-              }
-              disabled={busy || !unsaved.length || !props.storageAvailable}
-              onClick={() => void saveDrafts()}
-            >
-              {unsaved.length
-                ? `Save ${unsaved.length} new ${unsaved.length === 1 ? 'draft' : 'drafts'}${props.attachmentsAvailable ? ' without photos' : ''}`
-                : props.attachmentsAvailable
-                  ? 'Save draft details only'
-                  : 'Save new drafts'}
-            </button>
-            <p className="small-note">
-              Save new drafts records titles and tags. Capture metadata has its
-              own save action.
-            </p>
             {active && !active.saved && (
               <button
                 type="button"

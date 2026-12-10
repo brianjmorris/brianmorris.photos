@@ -1,6 +1,69 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectJpeg, INPUT_LIMITS } from '../src/photo-review/jpeg-input.ts';
+import {
+  inspectImportJpeg,
+  inspectJpeg,
+  INPUT_LIMITS,
+} from '../src/photo-review/jpeg-input.ts';
+import { inspectSdrHeic } from '../src/photo-review/heic-input.ts';
+
+test('qualifies an oriented SDR HEIC primary item and stops on HDR or excess dimensions', async () => {
+  const box = (name, ...data) => {
+    const payload = Buffer.concat(data);
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(payload.length + 8);
+    header.write(name, 4, 'ascii');
+    return Buffer.concat([header, payload]);
+  };
+  const flags = Buffer.alloc(4);
+  const profile = Buffer.alloc(128);
+  profile.writeUInt32BE(profile.length);
+  profile.write('RGB ', 16);
+  profile.write('acsp', 36);
+  const fixture = (width, height, aux) => {
+    const size = Buffer.alloc(12);
+    size.writeUInt32BE(width, 4);
+    size.writeUInt32BE(height, 8);
+    const properties = [
+      box('ispe', size),
+      box('pixi', flags, Buffer.from([3, 8, 8, 8])),
+      box('colr', Buffer.from('prof'), profile),
+      box('irot', Buffer.from([1])),
+    ];
+    if (aux) properties.push(box('auxC', flags, Buffer.from(aux + '\0')));
+    const associations = box(
+      'ipma',
+      flags,
+      Buffer.from([0, 0, 0, 1, 0, 1, 4, 1, 2, 3, 4]),
+    );
+    return new Blob([
+      box('ftyp', Buffer.from('heic'), flags),
+      box(
+        'meta',
+        flags,
+        box('pitm', flags, Buffer.from([0, 1])),
+        box('iprp', box('ipco', ...properties), associations),
+      ),
+    ]);
+  };
+  const result = await inspectSdrHeic(fixture(4032, 3024));
+  assert.deepEqual(result, {
+    width: 3024,
+    height: 4032,
+    rotate: 90,
+    icc: Uint8Array.from(profile),
+  });
+  await assert.rejects(
+    inspectSdrHeic(
+      fixture(4032, 3024, 'urn:com:apple:photo:2020:aux:hdrgainmap'),
+    ),
+    /HDR data/,
+  );
+  await assert.rejects(
+    inspectSdrHeic(fixture(10_000, 10_000)),
+    /supported dimensions/,
+  );
+});
 
 function header(width, height, marker = 192, channels = 3) {
   const length = 8 + 3 * channels;
@@ -20,6 +83,32 @@ function header(width, height, marker = 192, channels = 3) {
     ...new Array(channels * 3).fill(0),
   ]);
 }
+
+test('checks colour metadata through the first JPEG scan in Manage Photos', async () => {
+  const frame = header(800, 600);
+  const scan = Uint8Array.from([0xff, 0xda, 0, 2, 42, 0xff, 0xd9]);
+  const jpeg = (metadata) => new Blob([frame, metadata, scan]);
+  assert.equal(
+    (await inspectImportJpeg(jpeg(new Uint8Array()))).colorSpace,
+    'srgb',
+  );
+  const segment = (kind, bytes) => {
+    const payload = Buffer.concat([Buffer.from(kind), Buffer.from(bytes)]);
+    const size = payload.length + 2;
+    return Buffer.concat([
+      Buffer.from([0xff, 0xe2, size >> 8, size & 255]),
+      payload,
+    ]);
+  };
+  await assert.rejects(
+    inspectImportJpeg(jpeg(segment('ICC_PROFILE\0', [1, 2, 42]))),
+    /ICC profile is incomplete/,
+  );
+  await assert.rejects(
+    inspectImportJpeg(jpeg(segment('MPF\0', [42]))),
+    /HDR gain map/,
+  );
+});
 test('accepts bounded baseline and progressive frame headers', async () => {
   for (const marker of [192, 194])
     assert.deepEqual(

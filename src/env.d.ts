@@ -15,6 +15,7 @@ declare global {
       CATALOGUE?: CatalogueDatabase;
       DRAFT_PHOTOS?: DraftPhotoBucket;
       PUBLIC_INDEXING?: string;
+      LOCAL_METADATA_REVIEW?: string;
     }
   }
 }

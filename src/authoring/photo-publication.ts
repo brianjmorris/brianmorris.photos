@@ -31,14 +31,26 @@ import {
 import { ReleaseRepository } from '../catalogue/releases.ts';
 import { CatalogueRepository } from '../catalogue/repository.ts';
 import { validId, validRevision, text } from '../catalogue/validation.ts';
-import { verifyDerivativeJpeg } from '../photo-review/derivative-jpeg.ts';
+import {
+  readDerivativeIcc,
+  verifyDerivativeJpeg,
+  verifyFullChromaJpeg,
+} from '../photo-review/derivative-jpeg.ts';
+import {
+  inspectQualifiedHeic,
+  isHeicType,
+} from '../photo-review/heic-input.ts';
 import {
   createExportMetadata,
   emptyExportMetadata,
   type ExportMetadataFields,
 } from '../photo-review/derivative-metadata.ts';
 import { derivativeGeometry } from '../photo-review/derivative-recipe.ts';
-import { INPUT_LIMITS, inspectJpeg } from '../photo-review/jpeg-input.ts';
+import {
+  INPUT_LIMITS,
+  inspectImportJpeg,
+  inspectJpeg,
+} from '../photo-review/jpeg-input.ts';
 
 const maxAssetBytes = 4 * 1024 * 1024;
 const fingerprint = /^[a-f0-9]{64}$/;
@@ -88,6 +100,9 @@ type Job = {
       metadata: ExportMetadataFields;
       capture: CaptureTime | null;
       processing?: true;
+      replacesReadyVersion?: number;
+      heicProfileSha256?: string;
+      jpegImportProfileSha256?: string | null;
       assetVersion?: number;
     }
   | { operation: 'withdraw'; expected: LivePointer }
@@ -297,7 +312,8 @@ export class PhotoPublication {
       (SELECT j.version FROM catalogue_photo_release_jobs j JOIN catalogue_releases r ON j.version=r.version
         WHERE j.photo_id=?1 AND j.operation='publish' AND r.base_version=a.version AND r.sealed_at IS NOT NULL
         ORDER BY j.version DESC LIMIT 1) AS prepared,
-      (SELECT version FROM photo_ready_sets WHERE photo_id=?1) AS ready
+      (SELECT version FROM photo_ready_sets WHERE photo_id=?1) AS ready,
+      EXISTS (SELECT 1 FROM photo_private_originals WHERE photo_id=?1) AS has_original
       FROM catalogue_active_release a LEFT JOIN published_photos p ON p.photo_id=?1
       LEFT JOIN catalogue_live_photos l ON l.photo_id=p.photo_id WHERE a.singleton=1`,
       photoId,
@@ -307,6 +323,7 @@ export class PhotoPublication {
       live_version: number | null;
       prepared: number | null;
       ready: number | null;
+      has_original: number;
     }>();
     if (!row) throw new Error('Publication storage is unavailable.');
     return {
@@ -320,6 +337,7 @@ export class PhotoPublication {
           ? null
           : await this.preview(photoId, row.prepared),
       ready: row.ready === null ? null : await this.preview(photoId, row.ready),
+      hasOriginal: Boolean(row.has_original),
       sourceRemovalPending:
         row.ready !== null &&
         (await new DraftAttachmentRepository(this.db).hasRetired(photoId)),
@@ -333,7 +351,12 @@ export class PhotoPublication {
     const sealed = job.processing
       ? (await this.readyVersion(photoId)) === version
       : (await this.releases.getCandidate(version)).sealedAt !== null;
-    return { version, sealed, snapshot: job.snapshot };
+    return {
+      version,
+      sealed,
+      snapshot: job.snapshot,
+      strictJpeg: job.jpegImportProfileSha256 !== undefined,
+    };
   }
 
   private async readyVersion(photoId: string) {
@@ -347,10 +370,22 @@ export class PhotoPublication {
     );
   }
 
-  async prepare(photoId: string, input: PublishRequest, processing = false) {
+  async prepare(
+    photoId: string,
+    input: PublishRequest,
+    processing = false,
+    replacesReadyVersion?: number,
+  ) {
     validId(photoId);
+    const replacing = replacesReadyVersion !== undefined;
+    if (replacing) validRevision(replacesReadyVersion);
     const inputSha256 = await digest(
-      encode({ photoId, ...input, ...(processing ? { processing } : {}) }),
+      encode({
+        photoId,
+        ...input,
+        ...(processing ? { processing } : {}),
+        ...(replacing ? { replacesReadyVersion } : {}),
+      }),
     );
     const prior = await this.replay(
       input.requestId,
@@ -359,42 +394,71 @@ export class PhotoPublication {
       'publish',
     );
     if (prior) return this.preview(photoId, prior.version);
-    if (processing && (await this.readyVersion(photoId)))
-      fail('This photo already has a verified image set.');
+    const readyVersion = processing ? await this.readyVersion(photoId) : null;
+    if (processing && readyVersion !== (replacesReadyVersion ?? null))
+      fail(
+        'The verified image set changed. Reload the photo before preparing.',
+      );
     const draft = await this.catalogue.getPhotoDraft(photoId);
     if (draft?.revision !== input.revision)
       fail('The draft changed. Reload it before preparing publication.');
-    const attachment = await new DraftAttachmentRepository(this.db).get(
-      photoId,
-      Date.now(),
-    );
-    if (
-      attachment?.state !== 'attached' ||
-      attachment.sha256 !== input.sourceSha256
-    )
-      fail('The attached source changed. Prepare the watermarked sizes again.');
-    const source = await this.storage.get(
-      draftAttachmentPrefix + attachment.id,
-      {
-        range: {
-          offset: 0,
-          length: Math.min(attachment.byte_length, INPUT_LIMITS.headerBytes),
-        },
-      },
-    );
-    if (!source) fail('The private source is unavailable.');
-    let frame;
-    try {
-      frame = await inspectJpeg(
-        new Blob([await boundedBytes(source.body, INPUT_LIMITS.headerBytes)]),
+    const attachments = new DraftAttachmentRepository(this.db);
+    const attachment = replacing
+      ? await attachments.original(photoId)
+      : await attachments.get(photoId, Date.now());
+    const sourceId =
+      attachment && 'attachment_id' in attachment
+        ? attachment.attachment_id
+        : attachment?.state === 'attached'
+          ? attachment.id
+          : null;
+    if (!attachment || !sourceId || attachment.sha256 !== input.sourceSha256)
+      fail('The private source changed or is unavailable.');
+    const replaced = replacing
+      ? await this.job(photoId, replacesReadyVersion)
+      : null;
+    if (replaced?.operation === 'withdraw')
+      fail('The verified image set is unavailable.');
+    if (replaced && (await attachments.hasRetired(photoId)))
+      fail(
+        'Finish removing the temporary draft files before replacing images.',
       );
-    } catch {
-      invalid('The private JPEG header could not be validated.');
+    const source = await this.storage.get(draftAttachmentPrefix + sourceId, {
+      range: {
+        offset: 0,
+        length: Math.min(attachment.byte_length, INPUT_LIMITS.headerBytes),
+      },
+    });
+    if (!source) fail('The private source is unavailable.');
+    const newImport = await this.sql(
+      'SELECT 1 FROM photo_import_items WHERE photo_id=? LIMIT 1',
+      photoId,
+    ).first();
+    let width, height, heicProfileSha256, jpegImportProfileSha256;
+    try {
+      const prefix = new Blob([
+        await boundedBytes(source.body, INPUT_LIMITS.headerBytes),
+      ]);
+      if (isHeicType(source.httpMetadata?.contentType ?? null)) {
+        if (!processing)
+          invalid('Save the HEIC image set as Ready before publishing.');
+        const heic = await inspectQualifiedHeic(prefix);
+        ({ width, height, profileSha256: heicProfileSha256 } = heic);
+      } else {
+        const qualified = newImport ? await inspectImportJpeg(prefix) : null;
+        jpegImportProfileSha256 = qualified?.profileSha256;
+        const frame = qualified ?? (await inspectJpeg(prefix));
+        width = frame.orientation >= 5 ? frame.height : frame.width;
+        height = frame.orientation >= 5 ? frame.width : frame.height;
+      }
+    } catch (error) {
+      invalid(
+        error instanceof Error
+          ? error.message
+          : 'The private photo header could not be validated.',
+      );
     }
-    const geometry =
-      frame.orientation >= 5
-        ? derivativeGeometry(frame.height, frame.width)
-        : derivativeGeometry(frame.width, frame.height);
+    const geometry = derivativeGeometry(width, height);
     if (
       geometry.length !== input.variants.length ||
       geometry.some(
@@ -405,10 +469,13 @@ export class PhotoPublication {
       )
     )
       invalid(
-        'Supply the complete watermarked size set for this source, with its original proportions.',
+        'Supply the complete JPEG size set for this source, with its original proportions.',
       );
-    const metadata = approvedPacket(input.metadata).recipe.fields;
+    const metadata =
+      replaced?.snapshot.metadata ??
+      approvedPacket(input.metadata).recipe.fields;
     if (
+      !replaced &&
       metadata.captureDate &&
       metadata.captureDate !==
         (await readPhotoExportMetadata(this.catalogue, photoId)).captureDate
@@ -419,11 +486,25 @@ export class PhotoPublication {
     return this.plan(
       photoId,
       draft,
-      input,
+      replaced
+        ? {
+            ...input,
+            metadata: replaced.metadata,
+            altText: replaced.snapshot.altText,
+          }
+        : input,
       inputSha256,
-      attachment.id,
+      sourceId,
       metadata,
-      processing ? { processing: true } : {},
+      {
+        ...(processing ? { processing: true } : {}),
+        ...(replacing ? { replacesReadyVersion } : {}),
+        ...(heicProfileSha256 ? { heicProfileSha256 } : {}),
+        ...(newImport && !heicProfileSha256
+          ? { jpegImportProfileSha256: jpegImportProfileSha256 ?? null }
+          : {}),
+      },
+      replaced?.capture,
     );
   }
 
@@ -434,7 +515,13 @@ export class PhotoPublication {
     inputSha256: string,
     sourceId: string,
     metadata: PhotoPublicationSnapshot['metadata'],
-    options: { processing?: true; assetVersion?: number },
+    options: {
+      processing?: true;
+      replacesReadyVersion?: number;
+      assetVersion?: number;
+      heicProfileSha256?: string;
+      jpegImportProfileSha256?: string | null;
+    },
     capture = metadata.captureDate ? (draft.metadata?.capture ?? null) : null,
   ) {
     const rows = (
@@ -541,6 +628,20 @@ export class PhotoPublication {
       frame.height !== asset.height
     )
       invalid('The derivative geometry changed.');
+    const requiredProfile =
+      job.heicProfileSha256 ?? job.jpegImportProfileSha256;
+    if (requiredProfile !== undefined) {
+      const derivative = new Uint8Array(bytes);
+      try {
+        verifyFullChromaJpeg(derivative);
+      } catch {
+        invalid('The import export must use full 4:4:4 colour sampling.');
+      }
+      const icc = readDerivativeIcc(derivative);
+      const profileSha256 = icc ? await digest(icc.buffer) : null;
+      if (profileSha256 !== requiredProfile)
+        invalid('The JPEG must preserve the original colour profile.');
+    }
     const { segment } = approvedPacket(job.metadata);
     const output = segment
       ? await new Blob([
@@ -569,7 +670,7 @@ export class PhotoPublication {
         schemaVersion: 1,
       });
     };
-    if (job.processing)
+    if (job.processing && job.replacesReadyVersion === undefined)
       await writeAttachment(
         new DraftAttachmentRepository(this.db),
         job.sourceId,
@@ -646,40 +747,103 @@ export class PhotoPublication {
     const job = await this.job(photoId, version);
     if (job.operation !== 'publish' || !job.processing)
       fail('This image set cannot be saved as Ready.');
+    const attachments = new DraftAttachmentRepository(this.db);
+    if (job.replacesReadyVersion !== undefined) {
+      if ((await this.readyVersion(photoId)) === version)
+        return this.status(photoId);
+      await this.verifyAssets(job);
+      const original = await attachments.original(photoId);
+      if (
+        original?.attachment_id !== job.sourceId ||
+        original.sha256 !== job.sourceSha256
+      )
+        fail('The private original changed or is unavailable.');
+      await verifyStoredArtifact(this.storage, {
+        name: 'private original',
+        schemaVersion: 1,
+        items: 1,
+        key: draftAttachmentPrefix + job.sourceId,
+        bytes: original.byte_length,
+        sha256: job.sourceSha256,
+      });
+      const updated = await this.sql(
+        `UPDATE photo_ready_sets SET version=?2
+         WHERE photo_id=?1 AND version=?3
+           AND EXISTS (SELECT 1 FROM photo_drafts WHERE photo_id=?1 AND revision=?4)
+           AND EXISTS (SELECT 1 FROM photo_private_originals WHERE photo_id=?1 AND attachment_id=?5 AND sha256=?6)
+         RETURNING version`,
+        photoId,
+        version,
+        job.replacesReadyVersion,
+        job.snapshot.revision,
+        job.sourceId,
+        job.sourceSha256,
+      ).first<{ version: number }>();
+      if (!updated && (await this.readyVersion(photoId)) !== version)
+        fail(
+          'The photo, original, or verified image set changed. Reload the photo.',
+        );
+      return this.status(photoId);
+    }
     if ((await this.readyVersion(photoId)) !== version) {
       await this.verifyAssets(job);
-      const [, ready] = await writeCatalogueBatch(this.db, [
-        this.sql(
-          `INSERT INTO photo_ready_sets (photo_id,version)
+      const source = await attachments.get(photoId, Date.now());
+      // A concurrent Save as Ready can commit before this request reads the attachment.
+      if (source?.id !== job.sourceId || source.state !== 'attached') {
+        if ((await this.readyVersion(photoId)) !== version)
+          fail('The draft or its source changed. Open the photo again.');
+      } else {
+        await verifyStoredArtifact(this.storage, {
+          name: job.heicProfileSha256
+            ? 'private original HEIC'
+            : 'private original JPEG',
+          schemaVersion: 1,
+          items: 1,
+          key: draftAttachmentPrefix + source.id,
+          bytes: source.byte_length,
+          sha256: job.sourceSha256,
+        });
+        const [, ready] = await writeCatalogueBatch(this.db, [
+          this.sql(
+            `INSERT INTO photo_ready_sets (photo_id,version)
           SELECT ?1,?2 WHERE EXISTS (SELECT 1 FROM photo_drafts WHERE photo_id=?1 AND revision=?3)
             AND EXISTS (SELECT 1 FROM photo_draft_attachments WHERE photo_id=?1 AND id=?4 AND sha256=?5 AND state='attached')
           ON CONFLICT(photo_id) DO NOTHING`,
-          photoId,
-          version,
-          job.snapshot.revision,
-          job.sourceId,
-          job.sourceSha256,
-        ),
-        this.sql(
-          'SELECT version FROM photo_ready_sets WHERE photo_id=?',
-          photoId,
-        ),
-        this.sql(
-          `UPDATE photo_draft_attachments SET state='retired'
-          WHERE id=?1 AND state='attached' AND EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=?2 AND version=?3)`,
-          job.sourceId,
-          photoId,
-          version,
-        ),
-      ]);
-      if (ready.results[0]?.version !== version)
-        fail('The draft or its source changed. Open the photo again.');
+            photoId,
+            version,
+            job.snapshot.revision,
+            job.sourceId,
+            job.sourceSha256,
+          ),
+          this.sql(
+            'SELECT version FROM photo_ready_sets WHERE photo_id=?',
+            photoId,
+          ),
+          this.sql(
+            `INSERT INTO photo_private_originals (photo_id,attachment_id,sha256,byte_length)
+          SELECT photo_id,id,sha256,byte_length FROM photo_draft_attachments
+          WHERE photo_id=?1 AND id=?2 AND state='attached'
+            AND EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=?1 AND version=?3)
+          ON CONFLICT(photo_id) DO NOTHING`,
+            photoId,
+            job.sourceId,
+            version,
+          ),
+          this.sql(
+            `UPDATE photo_draft_attachments SET state='retired'
+          WHERE id=?1 AND state='attached'
+            AND EXISTS (SELECT 1 FROM photo_ready_sets WHERE photo_id=?2 AND version=?3)
+            AND EXISTS (SELECT 1 FROM photo_private_originals WHERE photo_id=?2 AND attachment_id=?1)`,
+            job.sourceId,
+            photoId,
+            version,
+          ),
+        ]);
+        if (ready.results[0]?.version !== version)
+          fail('The draft or its source changed. Open the photo again.');
+      }
     }
-    await removeRetiredDraftFiles(
-      new DraftAttachmentRepository(this.db),
-      this.storage,
-      photoId,
-    );
+    await removeRetiredDraftFiles(attachments, this.storage, photoId);
     return this.status(photoId);
   }
 
@@ -717,7 +881,7 @@ export class PhotoPublication {
         'The verified image set changed. Reload the photo before publishing.',
       );
     if (await new DraftAttachmentRepository(this.db).hasRetired(photoId))
-      fail('Finish removing the temporary source before publishing.');
+      fail('Finish removing the temporary draft files before publishing.');
     const ready = await this.job(photoId, expectedVersion);
     const draft = await this.catalogue.getPhotoDraft(photoId);
     if (ready.operation !== 'publish' || draft?.revision !== revision)

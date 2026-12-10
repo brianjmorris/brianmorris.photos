@@ -57,6 +57,9 @@ export function initializeFlow(viewer: HTMLElement) {
   const caption = viewer.querySelector<HTMLElement>('[data-caption]')!;
   const place = viewer.querySelector<HTMLElement>('[data-place]')!;
   const tags = viewer.querySelector<HTMLUListElement>('[data-tags]')!;
+  const collectionTags = viewer.querySelectorAll<HTMLAnchorElement>(
+    '[data-collection-tag]',
+  );
   const source = viewer.querySelector<HTMLAnchorElement>('[data-source]');
   const rights = viewer.querySelector<HTMLElement>('[data-rights]');
   const film = viewer.querySelector<HTMLUListElement>('[data-film]')!;
@@ -233,6 +236,12 @@ export function initializeFlow(viewer: HTMLElement) {
         return item;
       }),
     );
+    for (const link of collectionTags) {
+      link.href = photoHref(
+        tagScope(scope, link.dataset.collectionTag!),
+        photo.id,
+      );
+    }
     updateFilm(photo);
   }
 

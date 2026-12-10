@@ -15,7 +15,14 @@ const { state, name, notes, metadata, links, related } = page;
 ---
 
 {state.photos.length ? (
-  <FlowPage {state} {name} {notes} {metadata} {related} />
+  <FlowPage
+    {state}
+    {name}
+    {notes}
+    {metadata}
+    {related}
+    collectionTags={links}
+  />
 ) : (
   <BaseLayout
     title={
@@ -26,29 +33,77 @@ const { state, name, notes, metadata, links, related } = page;
     description="Photography by Brian Morris."
     {metadata}
   >
-    <h1>{state.scope.kind === 'all' ? 'Brian Morris' : name}</h1>
-    <p>
-      {state.scope.kind === 'all'
-        ? 'Photography. A new collection is taking shape.'
-        : 'No published photographs match this collection.'}
-    </p>
-    {links.length > 0 && (
-      <ul>
-        {links.map(({ id, name }) => (
-          <li>
-            <a href={scopePath({ kind: 'tag', id })}>{name}</a>
-          </li>
-        ))}
-      </ul>
-    )}
-    {notes && <p>{notes}</p>}
-    <p>
-      <a href="/explore">Explore</a>
-    </p>
-    {state.scope.kind !== 'all' && (
+    <div class="empty-gallery">
+      <h1>{state.scope.kind === 'all' ? 'Brian Morris' : name}</h1>
       <p>
-        <a href="/">All photographs</a>
+        {state.scope.kind === 'all'
+          ? 'Photography. A new collection is taking shape.'
+          : 'No published photographs match this collection.'}
       </p>
-    )}
+      {links.length > 0 && (
+        <ul>
+          {links.map(({ id, name }) => (
+            <li>
+              <a href={scopePath({ kind: 'tag', id })}>{name}</a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {notes && <p>{notes}</p>}
+      <a class="empty-gallery-explore" href="/explore">
+        Explore <span aria-hidden="true">↗</span>
+      </a>
+      {state.scope.kind !== 'all' && (
+        <p>
+          <a href="/">All photographs</a>
+        </p>
+      )}
+    </div>
   </BaseLayout>
 )}
+
+<style>
+  .empty-gallery {
+    display: grid;
+    min-height: 72svh;
+    justify-items: center;
+    align-content: center;
+    padding: 2rem 1rem;
+    border-radius: 0.85rem;
+    background: radial-gradient(ellipse at 50% 42%, #f8faf7, #eaf0e9);
+    text-align: center;
+    color: #28382e;
+  }
+
+  .empty-gallery h1 {
+    margin: 0;
+    font:
+      400 clamp(2.5rem, 8vw, 6rem) / 1 Georgia,
+      serif;
+    letter-spacing: -0.045em;
+  }
+
+  .empty-gallery p {
+    max-width: 44ch;
+    color: #526254;
+  }
+
+  .empty-gallery-explore {
+    display: inline-flex;
+    gap: 0.55rem;
+    align-items: center;
+    min-height: 2.75rem;
+    margin-top: 0.75rem;
+    padding-inline: 1rem;
+    border: 1px solid #bacfbd;
+    border-radius: 2rem;
+    color: #245c3c;
+    background: #fff9;
+    text-decoration: none;
+    font-weight: 600;
+  }
+
+  .empty-gallery-explore:hover {
+    background: #fff;
+  }
+</style>

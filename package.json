@@ -25,9 +25,11 @@
     "@astrojs/react": "7.1.9",
     "@colorhythm/exiftool-wasm": "1.0.9",
     "@js-temporal/polyfill": "0.5.1",
+    "@jsquash/jpeg": "1.6.0",
     "@photostructure/tz-lookup": "11.7.0",
     "astro": "7.4.12",
     "jose": "6.2.18",
+    "libheif-js": "1.23.5",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

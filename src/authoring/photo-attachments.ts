@@ -10,11 +10,17 @@ import { publicationAssetKey } from '../catalogue/live-photos.ts';
 import { CatalogueRepository } from '../catalogue/repository.ts';
 import type { InventoryBucket } from '../catalogue/storage-inventory.ts';
 import { INPUT_LIMITS, inspectJpeg } from '../photo-review/jpeg-input.ts';
+import {
+  heicMime,
+  inspectQualifiedHeic,
+  isHeicType,
+} from '../photo-review/heic-input.ts';
 import { collectionError, CollectionRequestError } from './collections.ts';
 
 interface StoredJpeg {
   size: number;
   checksums: { sha256?: ArrayBuffer };
+  httpMetadata?: { contentType?: string };
 }
 
 export interface DraftPhotoBucket extends InventoryBucket {
@@ -22,7 +28,11 @@ export interface DraftPhotoBucket extends InventoryBucket {
   get(
     key: string,
     options?: { range: { offset: number; length: number } },
-  ): Promise<{ body: ReadableStream; size: number } | null>;
+  ): Promise<{
+    body: ReadableStream;
+    size: number;
+    httpMetadata?: { contentType?: string };
+  } | null>;
   put(
     key: string,
     value: ReadableStream | ArrayBuffer,
@@ -160,8 +170,10 @@ export async function readDraftThumbnail(
 }
 
 function uploadDetails(request: Request) {
-  if (request.headers.get('Content-Type') !== 'image/jpeg')
-    invalid('Choose a JPEG photograph.');
+  const type = request.headers.get('Content-Type');
+  if (type !== 'image/jpeg' && !isHeicType(type))
+    invalid('Choose a JPEG or HEIC photograph.');
+  const contentType = isHeicType(type) ? heicMime : 'image/jpeg';
   const length = request.headers.get('Content-Length');
   const size = Number(length);
   const sha256 = request.headers.get('X-Photo-SHA256');
@@ -171,11 +183,16 @@ function uploadDetails(request: Request) {
     !size ||
     size > INPUT_LIMITS.bytes
   )
-    invalid('Choose a JPEG within the 40 MiB input limit.');
+    invalid('Choose a photo within the 40 MiB input limit.');
   if (!sha256 || !/^[0-9a-f]{64}$/.test(sha256))
     invalid('The JPEG fingerprint is missing or invalid.');
   if (!request.body) invalid('The JPEG upload is empty.');
-  return { size, sha256, body: request.body as ReadableStream<Uint8Array> };
+  return {
+    size,
+    sha256,
+    contentType,
+    body: request.body as ReadableStream<Uint8Array>,
+  };
 }
 
 function matches(object: StoredJpeg | null, attachment: DraftAttachment) {
@@ -189,10 +206,11 @@ function matches(object: StoredJpeg | null, attachment: DraftAttachment) {
   );
 }
 
-async function storeJpeg(
+async function storeSource(
   bucket: DraftPhotoBucket,
   attachment: DraftAttachment,
   body: ReadableStream<Uint8Array>,
+  contentType: string,
 ) {
   const length = attachment.byte_length;
   const header = new Uint8Array(Math.min(length, INPUT_LIMITS.headerBytes));
@@ -213,10 +231,14 @@ async function storeJpeg(
           header.set(chunk.subarray(0, header.length - prior), prior);
           if (received >= header.length) {
             try {
-              await inspectJpeg(new Blob([header]));
+              const prefix = new Blob([header]);
+              if (isHeicType(contentType)) await inspectQualifiedHeic(prefix);
+              else await inspectJpeg(prefix);
             } catch (error) {
               fail(
-                error instanceof Error ? error.message : 'Invalid JPEG header.',
+                error instanceof Error
+                  ? error.message
+                  : 'Invalid photo header.',
               );
             }
           }
@@ -236,7 +258,7 @@ async function storeJpeg(
     .put(key(attachment.id), fixed.readable, {
       onlyIf: { etagDoesNotMatch: '*' },
       sha256: attachment.sha256,
-      httpMetadata: { contentType: 'image/jpeg' },
+      httpMetadata: { contentType },
     })
     .then(
       (object) => {
@@ -315,7 +337,7 @@ export async function writeDraftPhoto(
     if (duplicate && duplicate !== photoId) {
       return Response.json(
         {
-          error: 'This exact JPEG belongs to another draft.',
+          error: 'This exact photo belongs to another draft.',
           existingPhotoId: duplicate,
         },
         { status: 409 },
@@ -347,7 +369,7 @@ export async function writeDraftPhoto(
   if (!object && upload) {
     const pending = attachment;
     object = await writeAttachment(repository, pending.id, () =>
-      storeJpeg(bucket, pending, upload.body),
+      storeSource(bucket, pending, upload.body, upload.contentType),
     );
   }
   if (!object)
@@ -382,10 +404,38 @@ export async function readDraftPhoto(
     throw new CatalogueError('not_found', 'The attached JPEG is unavailable.');
   return new Response(photo.body, {
     headers: {
-      'Content-Type': 'image/jpeg',
+      'Content-Type': isHeicType(photo.httpMetadata?.contentType ?? null)
+        ? heicMime
+        : 'image/jpeg',
       'Content-Length': String(photo.size),
       'Cross-Origin-Resource-Policy': 'same-origin',
       'X-Photo-SHA256': attachment.sha256,
+    },
+  });
+}
+
+export async function readPrivateOriginal(
+  repository: DraftAttachmentRepository,
+  bucket: DraftPhotoBucket,
+  photoId: string,
+) {
+  const original = await repository.original(photoId);
+  const photo = original && (await bucket.get(key(original.attachment_id)));
+  if (!original || !photo || photo.size !== original.byte_length)
+    throw new CatalogueError(
+      'not_found',
+      'The private original is unavailable.',
+    );
+  const heic = isHeicType(photo.httpMetadata?.contentType ?? null);
+  return new Response(photo.body, {
+    headers: {
+      'Cache-Control': 'private, no-store',
+      'Content-Disposition': `attachment; filename="${photoId}.${heic ? 'heic' : 'jpg'}"`,
+      'Content-Type': heic ? heicMime : 'image/jpeg',
+      'Content-Length': String(photo.size),
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Photo-SHA256': original.sha256,
     },
   });
 }
@@ -429,8 +479,11 @@ async function deleteRetiredAttachments(
   retired: string[],
 ) {
   const abandoned = await repository.retiredProcessingAssets(retired);
+  const originals = await repository.originalIds(retired);
   const keys = [
-    ...retired.flatMap((id) => [key(id), thumbnailKey(id)]),
+    ...retired.flatMap((id) =>
+      originals.has(id) ? [thumbnailKey(id)] : [key(id), thumbnailKey(id)],
+    ),
     ...abandoned.map(({ photo_id, version, digest }) =>
       publicationAssetKey(photo_id, version, digest),
     ),
@@ -484,8 +537,16 @@ export async function cleanDraftPhotos(
   const attachmentId = (object: { key: string }) =>
     object.key.slice(draftAttachmentPrefix.length).replace(/\/thumbnail$/, '');
   const live = await repository.liveIds(page.objects.map(attachmentId));
+  // Read retained originals after reading live uploads. The Ready transaction
+  // can move an object from one query's result to the other's during cleanup.
+  const originals = await repository.originalIds(
+    page.objects.map(attachmentId),
+  );
   const orphaned = page.objects.filter(
-    (object) => !live.has(attachmentId(object)),
+    (object) =>
+      !live.has(attachmentId(object)) &&
+      (object.key.endsWith('/thumbnail') ||
+        !originals.has(attachmentId(object))),
   );
   if (orphaned.length)
     await bucket.delete(orphaned.map((object) => object.key));

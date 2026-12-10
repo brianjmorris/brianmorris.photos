@@ -25,6 +25,7 @@ export async function verifyStorageInventory(
   assert.equal(baseline.nextCursor, null);
   assert(baseline.databaseBytes > 0);
   for (const category of [
+    'originals',
     'draftSources',
     'pendingUploads',
     'published',
@@ -91,6 +92,7 @@ export async function verifyStorageInventory(
   const html = await page.text();
   for (const label of [
     'Storage usage',
+    'Private originals',
     'Cloudflare D1 catalogue',
     'Bucket-root JPEGs',
     'Run one cleanup pass',

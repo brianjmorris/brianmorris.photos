@@ -181,6 +181,23 @@ export class DraftAttachmentRepository {
     );
   }
 
+  async original(photoId: string) {
+    validId(photoId);
+    return this.statement(
+      'SELECT attachment_id, sha256, byte_length FROM photo_private_originals WHERE photo_id=?',
+      photoId,
+    ).first<{ attachment_id: string; sha256: string; byte_length: number }>();
+  }
+
+  async originalIds(ids: string[]) {
+    const { results } = await this.statement(
+      `SELECT attachment_id FROM photo_private_originals
+       WHERE attachment_id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(ids),
+    ).all<{ attachment_id: string }>();
+    return new Set(results.map(({ attachment_id }) => attachment_id));
+  }
+
   async retiredProcessingAssets(ids: string[]) {
     const { results } = await this.statement(
       `SELECT a.photo_id,j.version,json_extract(asset.value,'$.sha256') AS digest

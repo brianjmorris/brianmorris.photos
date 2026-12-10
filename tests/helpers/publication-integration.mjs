@@ -526,6 +526,7 @@ export async function verifyPhotoPublication(
   );
   const ownerPhoto = '/api/owner/photos/' + ingest.photoId;
   const readyPath = ownerPhoto + '/publication';
+  const originalPath = ownerPhoto + '/original';
   const readySource = withComment('Temporary source for Ready workflow');
   const readySourceHeaders = {
     'Content-Type': 'image/jpeg',
@@ -538,6 +539,7 @@ export async function verifyPhotoPublication(
       body: readySource,
     });
   assert.equal((await attachSource()).status, 200);
+  assert.equal((await send(originalPath)).status, 404);
   assert.equal(
     (
       await send(ownerPhoto + '/thumbnail', {
@@ -612,6 +614,14 @@ export async function verifyPhotoPublication(
   assert.equal((await writeAbandoned()).status, 204);
   assert(await bucket.head(abandonedKey));
   assert.equal((await readyAction({ action: 'publish', version })).status, 409);
+  const missingOriginal = new PhotoPublication(database, {
+    head: (key) => (key === sourceKey ? null : bucket.head(key)),
+  });
+  await assert.rejects(
+    missingOriginal.saveReady(ingest.photoId, version),
+    /original JPEG artifact is missing/,
+  );
+  assert.equal((await readyStatus()).ready, null);
   const brokenStorage = new PhotoPublication(database, {
     head: bucket.head.bind(bucket),
     async delete() {
@@ -625,6 +635,7 @@ export async function verifyPhotoPublication(
   assert.equal((await readyStatus()).sourceRemovalPending, true);
   const removalTotals = await storageTotals();
   assert.equal(removalTotals.ready.bytes, variant.bytes);
+  assert.equal(removalTotals.originals.bytes, readySource.length);
   assert.equal((await send(ownerPhoto + '/attachment')).status, 404);
   assert(await bucket.head(sourceKey));
   assert(await bucket.head(sourceKey + '/thumbnail'));
@@ -642,20 +653,17 @@ export async function verifyPhotoPublication(
   assert.equal(retry.status, 303, await retry.clone().text());
   assert.equal((await readyAction(complete)).status, 200);
   assert.equal((await readyStatus()).sourceRemovalPending, false);
-  assert.equal(await bucket.head(sourceKey), null);
+  assert(await bucket.head(sourceKey));
   assert.equal(await bucket.head(sourceKey + '/thumbnail'), null);
   assert.equal(await bucket.head(abandonedKey), null);
   const cleanedTotals = await storageTotals();
   assert.equal(
     cleanedTotals.pendingRemoval.objects,
-    removalTotals.pendingRemoval.objects - 3,
+    removalTotals.pendingRemoval.objects - 2,
   );
   assert.equal(
     cleanedTotals.pendingRemoval.bytes,
-    removalTotals.pendingRemoval.bytes -
-      readySource.length -
-      cleanJpeg.length -
-      variant.bytes,
+    removalTotals.pendingRemoval.bytes - cleanJpeg.length - variant.bytes,
   );
   assert.equal((await writeAbandoned()).status, 409);
   assert.equal((await attachSource()).status, 409);
@@ -673,6 +681,12 @@ export async function verifyPhotoPublication(
     /Ready workflow fixture/,
   );
   assert.equal((await publicGet('/photos/' + ingest.photoId)).status, 404);
+  assert.equal((await publicGet(originalPath)).status, 401);
+  const original = await send(originalPath);
+  assert.equal(original.status, 200);
+  assert.match(original.headers.get('Cache-Control'), /no-store/);
+  assert.match(original.headers.get('Content-Disposition'), /^attachment/);
+  assert.deepEqual(Buffer.from(await original.arrayBuffer()), readySource);
 
   const tagged = await catalogue.savePhotoDraft(
     ingest.photoId,
@@ -692,6 +706,7 @@ export async function verifyPhotoPublication(
   const release = await readyPublished.json();
   const publishedTotals = await storageTotals();
   assert.equal(publishedTotals.ready.bytes, 0);
+  assert.equal(publishedTotals.originals.bytes, readySource.length);
   assert.equal(
     publishedTotals.published.bytes,
     cleanedTotals.published.bytes + variant.bytes,
@@ -715,6 +730,171 @@ export async function verifyPhotoPublication(
       await bucket.list({ prefix: `published-jpegs/${ingest.photoId}/` })
     ).objects.map(({ key }) => key),
     [publicationAssetKey(ingest.photoId, version, variant.sha256)],
+  );
+  assert.equal(
+    (
+      await publicGet(
+        publicationAssetPath(
+          ingest.photoId,
+          release.version,
+          hash(readySource),
+        ),
+      )
+    ).status,
+    404,
+  );
+  const publishedStatus = await readyStatus();
+  assert.equal(
+    (
+      await readyAction({
+        action: 'withdraw',
+        baseVersion: publishedStatus.baseVersion,
+        expected: publishedStatus.live,
+        requestId: randomUUID(),
+      })
+    ).status,
+    200,
+  );
+  let cursor;
+  do {
+    const cleanup = await send(
+      '/api/owner/photos/attachment-cleanup' +
+        (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+      { method: 'POST' },
+    );
+    assert.equal(cleanup.status, 200);
+    cursor = (await cleanup.json()).nextCursor;
+  } while (cursor);
+  assert.equal((await storageTotals()).originals.bytes, readySource.length);
+  assert.deepEqual(
+    Buffer.from(await (await send(originalPath)).arrayBuffer()),
+    readySource,
+  );
+  assert.equal((await publicGet('/photos/' + ingest.photoId)).status, 404);
+  assert.equal(
+    (
+      await readyAction({
+        ...publishReady,
+        requestId: randomUUID(),
+        baseVersion: (await readyStatus()).baseVersion,
+      })
+    ).status,
+    200,
+  );
+
+  const beforeReplacement = await readyStatus();
+  assert.equal(beforeReplacement.hasOriginal, true);
+  const currentPublic = publicationAssetPath(
+    ingest.photoId,
+    beforeReplacement.live.version,
+    variant.sha256,
+  );
+  const replacementJpeg = Buffer.from(cleanJpeg);
+  replacementJpeg[7] += 1; // Change a JPEG quantization value to create distinct bytes.
+  const replacementExport = Buffer.from(
+    await (
+      await embedExportMetadata(
+        new Blob([replacementJpeg]),
+        createExportMetadata(metadata).segment,
+      )
+    ).arrayBuffer(),
+  );
+  const replacementVariant = {
+    ...variant,
+    encodedSha256: hash(replacementJpeg),
+    sha256: hash(replacementExport),
+    bytes: replacementExport.length,
+  };
+  const prepareReplacement = async (revision) => {
+    const response = await readyAction({
+      ...processPlan,
+      requestId: randomUUID(),
+      action: 'prepare-replacement',
+      readyVersion: version,
+      baseVersion: beforeReplacement.baseVersion,
+      revision,
+      variants: [replacementVariant],
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).version;
+  };
+  const replacementPath = (version) =>
+    `${readyPath}/${version}/${replacementVariant.sha256}`;
+  const uploadReplacement = (version) =>
+    send(replacementPath(version), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: replacementJpeg,
+    });
+  const saveReplacement = (version) =>
+    readyAction({ action: 'save-ready', version });
+  const staleRevision = await prepareReplacement(tagged.revision);
+  assert.equal((await saveReplacement(staleRevision)).status, 409);
+  assert.equal((await uploadReplacement(staleRevision)).status, 204);
+  const edited = await catalogue.savePhotoDraft(
+    ingest.photoId,
+    tagged.revision,
+    [tag.tagId, secondTag.tagId],
+  );
+  assert.equal((await saveReplacement(staleRevision)).status, 409);
+  assert.equal((await readyStatus()).ready.version, version);
+  assert.deepEqual(
+    Buffer.from(await (await send(preparedAsset)).arrayBuffer()),
+    exported,
+  );
+
+  const replacement = await prepareReplacement(edited.revision);
+  const competing = await prepareReplacement(edited.revision);
+  assert.equal((await uploadReplacement(replacement)).status, 204);
+  assert.equal((await uploadReplacement(competing)).status, 204);
+  const savedReplacement = await saveReplacement(replacement);
+  assert.equal(
+    savedReplacement.status,
+    200,
+    await savedReplacement.clone().text(),
+  );
+  assert.equal((await saveReplacement(replacement)).status, 200);
+  assert.equal((await saveReplacement(competing)).status, 409);
+  const replacedStatus = await readyStatus();
+  assert.equal(replacedStatus.ready.version, replacement);
+  assert.deepEqual(
+    replacedStatus.ready.snapshot.metadata,
+    beforeReplacement.ready.snapshot.metadata,
+  );
+  assert.deepEqual(
+    Buffer.from(await (await send(replacementPath(replacement))).arrayBuffer()),
+    replacementExport,
+  );
+  assert.equal((await publicGet(replacementPath(replacement))).status, 401);
+  assert.deepEqual(
+    Buffer.from(await (await publicGet(currentPublic)).arrayBuffer()),
+    exported,
+  );
+  assert.deepEqual(
+    Buffer.from(await (await send(originalPath)).arrayBuffer()),
+    readySource,
+  );
+  const replacementPublished = await readyAction({
+    ...publishReady,
+    requestId: randomUUID(),
+    baseVersion: replacedStatus.baseVersion,
+    revision: edited.revision,
+    version: replacement,
+  });
+  assert.equal(
+    replacementPublished.status,
+    200,
+    await replacementPublished.clone().text(),
+  );
+  const nextRelease = await replacementPublished.json();
+  const replacementPublic = publicationAssetPath(
+    ingest.photoId,
+    nextRelease.version,
+    replacementVariant.sha256,
+  );
+  assert.deepEqual(
+    Buffer.from(await (await publicGet(replacementPublic)).arrayBuffer()),
+    replacementExport,
   );
   assert.deepEqual(
     (await database.prepare('PRAGMA foreign_key_check').all()).results,

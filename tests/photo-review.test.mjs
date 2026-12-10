@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { verifyDerivativeJpeg } from '../src/photo-review/derivative-jpeg.ts';
+import {
+  embedDerivativeIcc,
+  readDerivativeIcc,
+  verifyDerivativeJpeg,
+} from '../src/photo-review/derivative-jpeg.ts';
 import {
   createExportMetadata,
   defaultExportMetadata,
@@ -27,6 +31,24 @@ const a = { tagId: 'a', name: 'Harbour' },
   c = { tagId: 'c', name: 'Night' };
 
 describe('protected derivative preparation', () => {
+  it('round-trips a split ICC profile and rejects duplicate or missing segments', () => {
+    const original = Uint8Array.from([
+      0xff, 0xd8, 0xff, 0xc0, 0, 2, 0xff, 0xda, 0, 2, 42, 0xff, 0xd9,
+    ]);
+    const profile = new Uint8Array(66_000).fill(42);
+    const tagged = embedDerivativeIcc(original, profile);
+    assert.deepEqual(readDerivativeIcc(tagged), profile);
+    assert.throws(() => embedDerivativeIcc(tagged, profile), /already has/);
+    const secondSegment = 2 + 18 + 65_519;
+    const missing = Buffer.concat([
+      tagged.subarray(0, secondSegment),
+      original.subarray(2),
+    ]);
+    assert.throws(() => verifyDerivativeJpeg(missing), /invalid JPEG/);
+    tagged[secondSegment + 16] = 1;
+    assert.throws(() => verifyDerivativeJpeg(tagged), /conflicting segments/);
+  });
+
   it('inserts one bounded XMP packet without changing the encoded JPEG bytes', async () => {
     const original = Uint8Array.from([
       0xff,

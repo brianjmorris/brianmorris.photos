@@ -31,10 +31,13 @@ export const watermarkPlacements = [
 
 export type WatermarkPlacement = (typeof watermarkPlacements)[number];
 
-export function resolvedDerivativeRecipe(position: WatermarkPlacement) {
+export function resolvedDerivativeRecipe(
+  position: WatermarkPlacement | 'none',
+) {
   return {
     ...derivativeRecipe,
-    watermark: { ...derivativeRecipe.watermark, position },
+    watermark:
+      position === 'none' ? null : { ...derivativeRecipe.watermark, position },
   };
 }
 
@@ -80,12 +83,13 @@ export interface PreparedDerivatives {
   sourceSha256: string;
   recipeSha256: string;
   suggestedPlacement: WatermarkPlacement;
-  placement: WatermarkPlacement;
+  placement: WatermarkPlacement | 'none';
   variants: DerivativeVariant[];
 }
 
 export interface DerivativeRequest {
   image: Blob;
   sourceSha256: string;
-  placement: WatermarkPlacement | 'auto';
+  placement: WatermarkPlacement | 'auto' | 'none';
+  strictImport?: boolean;
 }
