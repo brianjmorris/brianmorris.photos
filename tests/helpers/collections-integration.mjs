@@ -464,6 +464,7 @@ export async function verifyCollectionEditor(
   const second = await repository.createPhoto();
   const dated = await repository.savePhotoMetadataDraft(first.photoId, 1, {
     title: 'Dated library fixture',
+    caption: 'A morning photograph for the library',
     capture: { precision: 'date', localDate: '2025-02-03' },
   });
   const library = '/dashboard/manage-photos';
@@ -472,7 +473,8 @@ export async function verifyCollectionEditor(
   assert.equal(grid.status, 200);
   assertPrivate(grid);
   const gridHtml = await grid.text();
-  assert.match(gridHtml, /Dated library fixture/);
+  assert.match(gridHtml, /A morning photograph for the library/);
+  assert.doesNotMatch(gridHtml, /Dated library fixture/);
   assert(gridHtml.includes(`/dashboard/photos?photo=${first.photoId}`));
   assert(!gridHtml.includes(second.photoId));
   assert.equal((await send(`${library}?from=2025-02-30`)).status, 400);
@@ -493,7 +495,7 @@ export async function verifyCollectionEditor(
     `${datedFilter}&collection=${c.collectionId}&tag=${tags[0].tagId}`,
   );
   assert.equal(match.status, 200);
-  assert.match(await match.text(), /Dated library fixture/);
+  assert.match(await match.text(), /A morning photograph for the library/);
   assert.equal((await form(library, bulk)).status, 409);
 
   const coverDraft = await repository.getPhotoDraft(cover.photoId);

@@ -1,16 +1,26 @@
-import { inspectJpeg } from './jpeg-input.ts';
+import { inspectImportJpeg, inspectJpeg } from './jpeg-input.ts';
+import { imageDifferenceHash } from './visual-duplicate.ts';
+import { isHeicFile } from './heic-input.ts';
 
 // Local review only, one file at a time, with no network or publication work.
 globalThis.onmessage = async (
-  event: MessageEvent<{ id: string; file: File }>,
+  event: MessageEvent<{ id: string; file: File; allowHeic?: boolean }>,
 ) => {
-  const { id, file } = event.data;
+  const { id, file, allowHeic } = event.data;
   let bitmap: ImageBitmap | null = null;
   try {
-    const header = await inspectJpeg(file);
-    const rotated = header.orientation >= 5;
-    const sourceWidth = rotated ? header.height : header.width,
-      sourceHeight = rotated ? header.width : header.height;
+    const heic =
+      allowHeic && isHeicFile(file) ? await import('./heic-codec.ts') : null;
+    const source = heic ? await heic.decodeHeic(file) : null;
+    bitmap = source?.bitmap ?? null;
+    const header = source
+      ? null
+      : await (allowHeic ? inspectImportJpeg(file) : inspectJpeg(file));
+    const rotated = (header?.orientation ?? 1) >= 5;
+    const sourceWidth =
+        source?.width ?? (rotated ? header!.height : header!.width),
+      sourceHeight =
+        source?.height ?? (rotated ? header!.width : header!.height);
     const scale = Math.min(1, 1600 / Math.max(sourceWidth, sourceHeight));
     const width = Math.max(1, Math.round(sourceWidth * scale)),
       height = Math.max(1, Math.round(sourceHeight * scale));
@@ -21,13 +31,13 @@ globalThis.onmessage = async (
     const hash = Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
-    bitmap = await createImageBitmap(file, {
+    bitmap ??= await createImageBitmap(file, {
       imageOrientation: 'from-image',
       resizeWidth: width,
       resizeHeight: height,
       resizeQuality: 'high',
     });
-    if (bitmap.width !== width || bitmap.height !== height)
+    if (!source && (bitmap.width !== width || bitmap.height !== height))
       throw new Error('This browser could not create a bounded preview.');
     const canvas = new OffscreenCanvas(width, height),
       context = canvas.getContext('2d', { colorSpace: 'srgb' });
@@ -46,6 +56,12 @@ globalThis.onmessage = async (
       type: 'image/jpeg',
       quality: 0.8,
     });
+    canvas.width = 9;
+    canvas.height = 8;
+    context.drawImage(bitmap, 0, 0, 9, 8);
+    const visualHash = imageDifferenceHash(
+      context.getImageData(0, 0, 9, 8).data,
+    );
     canvas.width = canvas.height = 1;
     if (preview.size > 4 * 1024 * 1024 || thumbnail.size > 256 * 1024)
       throw new Error('This photograph needs a smaller local preview.');
@@ -54,12 +70,13 @@ globalThis.onmessage = async (
     globalThis.postMessage({
       id,
       hash,
+      visualHash,
       preview,
       thumbnail,
       width: sourceWidth,
       height: sourceHeight,
-      capture: header.capture,
-      gps: header.gps,
+      capture: header?.capture ?? null,
+      gps: header?.gps ?? null,
     });
   } catch (cause) {
     globalThis.postMessage({

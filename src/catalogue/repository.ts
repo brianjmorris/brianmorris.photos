@@ -465,7 +465,9 @@ export class CatalogueRepository {
     }
     const rows = await this.statement(
       `SELECT p.id, p.draft_revision, m.title, attachment.state AS attachment,
-      ready.version AS ready_version, json_extract(job.plan_json,'$.snapshot.variants[0].sha256') AS ready_digest,
+      ready.version AS ready_version,
+      coalesce(json_extract(job.plan_json,'$.snapshot.variants[2].sha256'),
+        json_extract(job.plan_json,'$.snapshot.variants[#-1].sha256')) AS ready_digest,
       (SELECT json_group_array(json_object('tagId', tagged.tag_id, 'name', tagged.name)) FROM (
         SELECT pt.tag_id, tr.name FROM photo_tags pt
         JOIN tags t ON t.id = pt.tag_id

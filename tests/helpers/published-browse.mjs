@@ -19,28 +19,42 @@ export async function attachBrowseFixtures(
   for (let offset = 0; offset < published.length; offset += 100) {
     const photos = published
       .slice(offset, offset + 100)
-      .map(({ id, firstPublishedAt, tagIds }, index) => ({
-        id,
-        version: offset + index + 2,
-        snapshot: {
-          photoId: id,
-          firstPublishedAt,
-          revision: 1,
-          altText: 'A synthetic photograph',
-          variants: [variant],
-          tags: tagIds
-            .filter((tag) => names.has(tag))
-            .map((tag) => ({ id: tag, name: names.get(tag) })),
-          metadata: {
-            title: 'Frame ' + id,
-            caption: 'A published caption for ' + id,
-            city: 'Saint-Pierre',
-            region: (offset + index) % 101 === 0 ? 'West' : 'East',
-            country: 'Canada',
-            privateField: 'do-not-project',
+      .map(
+        (
+          {
+            id,
+            firstPublishedAt,
+            tagIds,
+            revision = 1,
+            variants = [variant],
+            altText = 'A synthetic photograph',
+            metadata,
           },
-        },
-      }));
+          index,
+        ) => ({
+          id,
+          version: offset + index + 2,
+          snapshot: {
+            photoId: id,
+            firstPublishedAt,
+            revision,
+            altText,
+            variants,
+            tags: tagIds
+              .filter((tag) => names.has(tag))
+              .map((tag) => ({ id: tag, name: names.get(tag) })),
+            metadata: {
+              title: 'Frame ' + id,
+              caption: 'A published caption for ' + id,
+              city: 'Saint-Pierre',
+              region: (offset + index) % 101 === 0 ? 'West' : 'East',
+              country: 'Canada',
+              privateField: 'do-not-project',
+              ...metadata,
+            },
+          },
+        }),
+      );
     const json = JSON.stringify(photos);
     await db.batch([
       statement(

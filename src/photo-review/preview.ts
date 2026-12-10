@@ -3,6 +3,7 @@ import type { Coordinates } from '../catalogue/validation.ts';
 
 export interface LocalPreview {
   hash: string;
+  visualHash: string | null;
   preview: Blob;
   thumbnail: Blob;
   width: number;
@@ -14,6 +15,7 @@ export interface LocalPreview {
 export function previewFile(
   file: File,
   signal: AbortSignal,
+  allowHeic = false,
 ): Promise<LocalPreview> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./preview.worker.ts', import.meta.url), {
@@ -50,6 +52,6 @@ export function previewFile(
       if (event.data.error) reject(new Error(event.data.error));
       else resolve(event.data);
     };
-    worker.postMessage({ id, file });
+    worker.postMessage({ id, file, allowHeic });
   });
 }

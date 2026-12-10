@@ -1,13 +1,18 @@
 import type { CatalogueDatabase } from './d1.ts';
 import { invalid } from './model.ts';
 import { validId } from './validation.ts';
-import { ownerPhotoAssetPath, publicationAssetPath } from './live-photos.ts';
+import {
+  ownerPhotoAssetPath,
+  publicationAssetPath,
+  type PublicationVariant,
+} from './live-photos.ts';
+import { importLimit, latestImport } from './photo-imports.ts';
 
 const pageSize = 24;
 const dates = ['from', 'to'] as const;
 
 export interface PhotoLibraryFilters {
-  status: 'all' | 'draft' | 'ready' | 'published' | 'removal';
+  status: 'all' | 'new' | 'draft' | 'ready' | 'published' | 'removal';
   tag: string | null;
   collection: string | null;
   from: string | null;
@@ -20,6 +25,7 @@ export function photoLibraryFilters(
   const status = params.get('status') || 'all';
   if (
     status !== 'all' &&
+    status !== 'new' &&
     status !== 'draft' &&
     status !== 'ready' &&
     status !== 'published' &&
@@ -74,11 +80,12 @@ interface PhotoRow {
   version: number | null;
   base_version: number;
   title: string | null;
+  caption: string | null;
   capture_date: string | null;
-  thumbnail_digest: string | null;
   attachment: string | null;
   ready_version: number | null;
-  ready_digest: string | null;
+  variants: string | null;
+  has_original: number;
   ready_removal_pending: number;
   tags: string;
 }
@@ -89,6 +96,7 @@ export async function readPhotoLibrary(
   after: string | null = null,
 ) {
   const cursor = readCursor(after);
+  const limit = filters.status === 'new' ? importLimit : pageSize;
   const matchingTag = (id: string) => `CASE WHEN p.draft_revision IS NOT NULL
     THEN EXISTS (SELECT 1 FROM photo_draft_tags d WHERE d.photo_id=p.id AND d.photo_revision=p.draft_revision AND d.tag_id=${id})
     ELSE EXISTS (SELECT 1 FROM published_photo_tags t WHERE t.photo_id=p.id AND t.tag_id=${id}) END`;
@@ -105,10 +113,15 @@ export async function readPhotoLibrary(
       (SELECT version FROM catalogue_active_release WHERE singleton=1) AS base_version,
       coalesce(draft.title,nullif(json_extract(ready_job.plan_json,'$.snapshot.metadata.title'),''),
         nullif(json_extract(job.plan_json,'$.snapshot.metadata.title'),''),public.title) AS title,
+      CASE WHEN draft.photo_id IS NOT NULL THEN nullif(trim(draft.caption),'')
+        ELSE coalesce(nullif(trim(json_extract(ready_job.plan_json,'$.snapshot.metadata.caption')),''),
+          nullif(trim(json_extract(job.plan_json,'$.snapshot.metadata.caption')),''),nullif(trim(public.caption),''))
+      END AS caption,
       ${captureDate} AS capture_date,
-      json_extract(job.plan_json,'$.snapshot.variants[0].sha256') AS thumbnail_digest,
       ready.version AS ready_version,
-      json_extract(ready_job.plan_json,'$.snapshot.variants[0].sha256') AS ready_digest,
+      coalesce(json_extract(ready_job.plan_json,'$.snapshot.variants'),
+        json_extract(job.plan_json,'$.snapshot.variants')) AS variants,
+      EXISTS (SELECT 1 FROM photo_private_originals original WHERE original.photo_id=p.id) AS has_original,
       ready.version IS NOT NULL AND (${retiredSource}) AS ready_removal_pending,
       attachment.id AS attachment
     FROM photos p
@@ -121,6 +134,15 @@ export async function readPhotoLibrary(
     LEFT JOIN photo_metadata_public public ON public.photo_id=p.id AND public.photo_revision=pub.photo_revision
     LEFT JOIN photo_draft_attachments attachment ON attachment.photo_id=p.id AND attachment.state='attached'
     WHERE ((?1='all' AND (p.draft_revision IS NOT NULL OR pub.photo_id IS NOT NULL OR ${pendingRemoval}))
+      ${
+        filters.status === 'new'
+          ? `OR (?1='new' AND (pub.photo_id IS NOT NULL OR
+        (p.draft_revision IS NOT NULL AND ready.version IS NOT NULL AND NOT ${retiredSource}))
+        AND EXISTS (SELECT 1 FROM photo_import_items item WHERE item.photo_id=p.id AND item.duplicate_photo_id IS NULL
+          AND item.duplicate_decision IS NOT 'skip'
+          AND item.batch_id=(${latestImport})))`
+          : ''
+      }
       OR (?1='draft' AND p.draft_revision IS NOT NULL AND pub.photo_id IS NULL AND ready.version IS NULL)
       OR (?1='ready' AND ready.version IS NOT NULL AND pub.photo_id IS NULL)
       OR (?1='published' AND pub.photo_id IS NOT NULL)
@@ -149,43 +171,56 @@ export async function readPhotoLibrary(
       filters.collection,
       filters.from,
       filters.to,
-      pageSize + 1,
+      limit + 1,
       ...(cursor ? [cursor.time, cursor.id] : []),
     )
     .all<PhotoRow>();
-  const rows = results.slice(0, pageSize);
+  const rows = results.slice(0, limit);
   const last = rows.at(-1);
   return {
-    items: rows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      draftRevision: row.draft_revision,
-      removalRevision: row.removal_revision,
-      readyVersion: row.ready_version,
-      readyRemovalPending: Boolean(row.ready_removal_pending),
-      publication:
-        row.published_revision === null
-          ? null
-          : {
-              revision: row.published_revision,
-              version: row.version,
-              baseVersion: row.base_version,
-            },
-      captureDate: row.capture_date,
-      tags: JSON.parse(row.tags) as { id: string; name: string }[],
-      thumbnail:
-        row.ready_version && row.ready_digest
-          ? ownerPhotoAssetPath(row.id, row.ready_version, row.ready_digest)
-          : row.version !== null && row.thumbnail_digest
-            ? publicationAssetPath(row.id, row.version, row.thumbnail_digest)
-            : row.attachment
-              ? `/api/owner/photos/${encodeURIComponent(row.id)}/thumbnail`
-              : null,
-    })),
+    items: rows.map((row) => {
+      const variants: PublicationVariant[] = JSON.parse(row.variants ?? '[]');
+      const images = variants.map(({ sha256, width }) => ({
+        width,
+        src:
+          row.ready_version !== null
+            ? ownerPhotoAssetPath(row.id, row.ready_version, sha256)
+            : publicationAssetPath(row.id, row.version!, sha256),
+      }));
+      return {
+        id: row.id,
+        title: row.title,
+        caption: row.caption,
+        draftRevision: row.draft_revision,
+        removalRevision: row.removal_revision,
+        readyVersion: row.ready_version,
+        readyRemovalPending: Boolean(row.ready_removal_pending),
+        hasOriginal: Boolean(row.has_original),
+        publication:
+          row.published_revision === null
+            ? null
+            : {
+                revision: row.published_revision,
+                version: row.version,
+                baseVersion: row.base_version,
+              },
+        captureDate: row.capture_date,
+        tags: JSON.parse(row.tags) as { id: string; name: string }[],
+        thumbnail:
+          images[1]?.src ??
+          images[0]?.src ??
+          (row.attachment
+            ? `/api/owner/photos/${encodeURIComponent(row.id)}/thumbnail`
+            : null),
+        thumbnailSrcset:
+          images
+            .slice(0, 3)
+            .map(({ src, width }) => `${src} ${width}w`)
+            .join(', ') || undefined,
+      };
+    }),
     next:
-      last && results.length > pageSize
-        ? `${last.created_at}:${last.id}`
-        : null,
+      last && results.length > limit ? `${last.created_at}:${last.id}` : null,
   };
 }
 

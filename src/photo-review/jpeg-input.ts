@@ -160,12 +160,38 @@ function readExif(view: DataView) {
     orientation,
     capture: readCapture(view, captureOffset ?? 0, little),
     gps: readGps(view, gpsOffset ?? 0, little),
+    colourSpace: readExifColour(view, captureOffset ?? 0, little),
   };
+}
+
+function readExifColour(view: DataView, offset: number, little: boolean) {
+  const count = directoryCount(view, offset, little) ?? 0;
+  for (let i = 0; i < count; i++) {
+    const entry = offset + 2 + i * 12;
+    if (view.getUint16(entry, little) !== 0xa001) continue;
+    return view.getUint16(entry + 2, little) === 3 &&
+      view.getUint32(entry + 4, little) === 1
+      ? view.getUint16(entry + 8, little)
+      : 0;
+  }
 }
 
 // Read only a bounded header before invoking the browser's allocating decoder.
 // This is a resource guard, not a replacement for decoding/validating the file.
 export async function inspectJpeg(blob: Blob) {
+  const { icc: _icc, ...frame } = await inspectJpegHeader(blob, false);
+  return frame;
+}
+
+export async function inspectImportJpeg(blob: Blob) {
+  const frame = await inspectJpegHeader(blob, true);
+  const colour = frame.icc
+    ? await qualifiedColourProfile(frame.icc)
+    : { colorSpace: 'srgb' as const, profileSha256: null };
+  return { ...frame, ...colour };
+}
+
+async function inspectJpegHeader(blob: Blob, checkColour: boolean) {
   if (!(blob instanceof Blob) || blob.size > INPUT_LIMITS.bytes)
     throw new Error('JPEG exceeds 40 MiB input limit');
   const bytes = new Uint8Array(
@@ -179,16 +205,66 @@ export async function inspectJpeg(blob: Blob) {
   let captureRead = false;
   let gps: Coordinates | null = null;
   let gpsRead = false;
+  let iccCount = 0;
+  let iccSeen = 0;
+  const iccParts: Uint8Array[] = [];
+  let frame: { width: number; height: number; channels: number } | undefined;
+  let unverifiedExifColour = false;
   while (at < bytes.length) {
     if (bytes[at++] !== 255) throw new Error('Malformed JPEG marker');
     while (bytes[at] === 255) at++;
     const marker = bytes[at++];
+    if (marker === 218 && frame) {
+      if (iccCount !== iccSeen)
+        throw new Error('The JPEG ICC profile is incomplete.');
+      if (!iccSeen && unverifiedExifColour)
+        throw new Error(
+          'This JPEG names a colour space but is missing a qualified ICC profile.',
+        );
+      return {
+        ...frame,
+        orientation,
+        capture,
+        gps,
+        icc: iccSeen ? joinProfile(iccParts) : null,
+      };
+    }
     if ([0, 216, 217, 218].includes(marker))
       throw new Error('Missing JPEG frame');
     if (at + 2 > bytes.length) break;
     const length = bytes[at] * 256 + bytes[at + 1];
     if (length < 2 || at + length > bytes.length)
       throw new Error('Truncated or excessive JPEG header');
+    if (
+      checkColour &&
+      marker === 226 &&
+      length >= 6 &&
+      String.fromCharCode(...bytes.subarray(at + 2, at + 6)) === 'MPF\0'
+    )
+      throw new Error(
+        'This JPEG has an additional image or HDR gain map. Its colour has not been qualified for export.',
+      );
+    if (
+      checkColour &&
+      marker === 226 &&
+      length >= 14 &&
+      String.fromCharCode(...bytes.subarray(at + 2, at + 14)) ===
+        'ICC_PROFILE\0'
+    ) {
+      const sequence = bytes[at + 14],
+        count = bytes[at + 15];
+      if (
+        length <= 16 ||
+        !sequence ||
+        sequence > count ||
+        iccParts[sequence - 1] ||
+        (iccCount && iccCount !== count)
+      )
+        throw new Error('The JPEG ICC profile is incomplete or invalid.');
+      iccCount = count;
+      iccSeen++;
+      iccParts[sequence - 1] = bytes.subarray(at + 16, at + length);
+    }
     if (
       marker === 225 &&
       length >= 16 &&
@@ -198,6 +274,12 @@ export async function inspectJpeg(blob: Blob) {
         end = at + length;
       const exif = readExif(new DataView(bytes.buffer, tiff, end - tiff));
       orientation = exif.orientation ?? orientation;
+      if (
+        checkColour &&
+        exif.colourSpace !== undefined &&
+        exif.colourSpace !== 1
+      )
+        unverifiedExifColour = true;
       if (exif.capture) {
         capture = captureRead ? null : exif.capture;
         captureRead = true;
@@ -210,7 +292,7 @@ export async function inspectJpeg(blob: Blob) {
     const isFrame =
       marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker);
     if (isFrame) {
-      if (![192, 194].includes(marker) || length < 8)
+      if (frame || ![192, 194].includes(marker) || length < 8)
         throw new Error('Only baseline/progressive JPEG supported');
       const precision = bytes[at + 2],
         height = bytes[at + 3] * 256 + bytes[at + 4],
@@ -230,10 +312,33 @@ export async function inspectJpeg(blob: Blob) {
         width * height > INPUT_LIMITS.pixels
       )
         throw new Error('JPEG exceeds dimension/pixel limits');
-      return { width, height, channels, orientation, capture, gps };
+      if (!checkColour)
+        return {
+          width,
+          height,
+          channels,
+          orientation,
+          capture,
+          gps,
+          icc: null,
+        };
+      frame = { width, height, channels };
     }
     at += length;
   }
   throw new Error('JPEG frame not found within header limit');
 }
 import type { Coordinates } from '../catalogue/validation.ts';
+import { qualifiedColourProfile } from './import-colour.ts';
+
+function joinProfile(parts: Uint8Array[]) {
+  const profile = new Uint8Array(
+    parts.reduce((total, part) => total + part.length, 0),
+  );
+  let offset = 0;
+  for (const part of parts) {
+    profile.set(part, offset);
+    offset += part.length;
+  }
+  return profile;
+}

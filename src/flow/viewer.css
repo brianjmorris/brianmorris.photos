@@ -1,11 +1,13 @@
 .flow-page {
-  --paper: #f5f4ef;
+  --paper: #f8f9f5;
   --ink: #29302b;
   --muted: #596456;
   --line: #dce0d5;
   --accent: #4e683e;
-  --stage-height: clamp(16rem, 66svh, 44rem);
-  background: var(--paper);
+  --stage-height: clamp(16rem, 70svh, 64rem);
+  background:
+    radial-gradient(ellipse at 50% 12rem, #eef3ee, transparent 42rem),
+    var(--paper);
   color: var(--ink);
   font:
     0.875rem / 1.55 system-ui,
@@ -57,7 +59,7 @@
 
 .flow-header,
 .flow-main {
-  width: min(calc(100% - 5rem), 77.5rem);
+  width: calc(100% - 2 * clamp(1rem, 3vw, 4rem));
   margin-inline: auto;
 }
 
@@ -89,12 +91,26 @@
 }
 
 .flow-preview-label,
+.flow-explore,
 .flow-footer a {
   display: inline-flex;
   align-items: center;
   min-height: 2.75rem;
   color: var(--muted);
   font-size: 0.78rem;
+}
+
+.flow-explore {
+  gap: 0.55rem;
+  padding-inline: 1rem;
+  border: 1px solid #cbd8ca;
+  border-radius: 2rem;
+  background: #ffffffa6;
+  font-weight: 600;
+}
+
+.flow-explore:hover {
+  background: #e5eee3;
 }
 
 .flow-preview-label:hover,
@@ -112,8 +128,8 @@
   display: block;
   height: var(--stage-height);
   overflow: hidden;
-  border-radius: 3px;
-  background: #e7ebe2;
+  border-radius: 0.7rem;
+  background: radial-gradient(ellipse, #e2eae3, #f0f3ef);
   cursor: zoom-in;
   touch-action: pan-y pinch-zoom;
 }
@@ -303,6 +319,8 @@
   display: block;
   width: 100%;
   height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
   border-radius: 1px;
   background: #e7ebe2;
 }
@@ -319,6 +337,11 @@
   font:
     1.125rem / 1.7 Georgia,
     serif;
+}
+
+.flow-notes .flow-tags {
+  justify-content: center;
+  margin-top: 1rem;
 }
 
 .flow-footer {
@@ -351,14 +374,25 @@
   display: inline-flex;
   min-height: 2.75rem;
   align-items: center;
+  color: var(--accent);
+}
+
+.flow-related h3 a:hover {
   text-decoration: underline;
-  text-underline-offset: 0.24em;
 }
 
 .flow-related-list {
   display: grid;
-  gap: 1rem 1.5rem;
+  gap: 1.2rem;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.flow-related article {
+  align-self: start;
+  padding: clamp(0.85rem, 1.5vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: #ffffffa6;
 }
 
 .flow-related ul {

@@ -1,24 +1,31 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   ownerPhotoAssetPath,
   photoPublicationPath,
-  type PhotoPublicationSnapshot,
   type PublicationVariant,
 } from '../../catalogue/live-photos.ts';
-import type { ExportMetadataFields } from '../../photo-review/derivative-metadata.ts';
+import {
+  createExportMetadata,
+  type ExportMetadataFields,
+} from '../../photo-review/derivative-metadata.ts';
+import {
+  finalizeDerivativeExports,
+  prepareDraftDerivatives,
+} from '../../photo-review/derivative-preview.ts';
+import {
+  watermarkPlacements,
+  type DerivativeRequest,
+} from '../../photo-review/derivative-recipe.ts';
+import { originalUrl } from '../../photo-review/requests.ts';
 
-interface Preview {
-  version: number;
-  sealed: boolean;
-  snapshot: PhotoPublicationSnapshot;
-}
-interface Status {
-  baseVersion: number;
-  live: { version: number | null; revision: number } | null;
-  prepared: Preview | null;
-  ready: Preview | null;
-  sourceRemovalPending: boolean;
-}
+import {
+  publicationPath,
+  postPublication,
+  requestPublication,
+  stagePhotoDerivatives,
+  type Status,
+} from '../../photo-review/publication-client.ts';
+
 interface Inputs {
   sourceSha256: string;
   metadata: ExportMetadataFields;
@@ -26,50 +33,30 @@ interface Inputs {
   images: Blob[];
 }
 
-async function request<T>(
-  path: string,
-  signal: AbortSignal,
-  init?: RequestInit,
-): Promise<T> {
-  const response = await fetch(path, {
-    cache: 'no-store',
-    credentials: 'same-origin',
-    redirect: 'error',
-    signal,
-    ...init,
-  });
-  if (response.status === 204) return undefined as T;
-  const type = response.headers.get('Content-Type');
-  const result = type?.includes('application/json')
-    ? await response.json()
-    : null;
-  if (!response.ok)
-    throw new Error(
-      result?.error ??
-        'Publication could not continue. Check your sign-in and reload the photo.',
-    );
-  return result as T;
-}
-
 export default function PhotoPublicationControls({
   photoId,
   revision,
+  hasTags,
   inputs,
   disabled,
   onReady,
 }: {
   photoId: string;
   revision: number;
+  hasTags: boolean;
   inputs: Inputs | null;
   disabled: boolean;
   onReady: (ready: { version: number; digest: string }) => void;
 }) {
-  const base = `/api/owner/photos/${encodeURIComponent(photoId)}/publication`;
+  const base = publicationPath(photoId);
   const [status, setStatus] = useState<Status>();
   const [working, setWorking] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [altText, setAltText] = useState<string>();
+  const [placement, setPlacement] =
+    useState<DerivativeRequest['placement']>('auto');
+  const tagHintId = useId();
   const work = useRef<AbortController | null>(null);
   const lastRequest = useRef<{ key: string; id: string } | null>(null);
 
@@ -109,15 +96,11 @@ export default function PhotoPublicationControls({
   }
 
   function post<T>(body: unknown, signal: AbortSignal) {
-    return request<T>(base, signal, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    return postPublication<T>(base, body, signal);
   }
 
   async function refresh(signal: AbortSignal) {
-    const next = await request<Status>(base, signal);
+    const next = await requestPublication<Status>(base, signal);
     setStatus(next);
     const digest = next.ready?.snapshot.variants[0]?.sha256;
     if (next.ready && digest) onReady({ version: next.ready.version, digest });
@@ -131,13 +114,15 @@ export default function PhotoPublicationControls({
       const current = await refresh(signal).catch(() => null);
       if (current?.ready?.version === version && current.sourceRemovalPending)
         throw new Error(
-          'Temporary source removal is pending. Retry source removal.',
+          'Temporary draft files are pending removal. Retry file removal.',
         );
       throw cause;
     }
-    await refresh(signal);
+    const current = await refresh(signal);
     setNotice(
-      'Ready. Watermarked sizes verified and temporary source removed.',
+      current.hasOriginal
+        ? 'Ready. The verified images and private original are saved.'
+        : 'Ready. The verified images are saved.',
     );
   }
 
@@ -154,22 +139,15 @@ export default function PhotoPublicationControls({
         variants,
         altText: altText ?? '',
       };
-      const preview = await post<Preview>(
+      const version = await stagePhotoDerivatives(
+        base,
         { ...plan, requestId: requestId(JSON.stringify(plan)) },
+        variants,
+        images,
         signal,
+        (index, total) => setWorking(`Checking JPEG ${index} of ${total}…`),
       );
-      if (!preview.sealed) {
-        for (const [index, asset] of variants.entries()) {
-          signal.throwIfAborted();
-          setWorking(`Checking JPEG ${index + 1} of ${variants.length}…`);
-          await request(`${base}/${preview.version}/${asset.sha256}`, signal, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'image/jpeg' },
-            body: images[index],
-          });
-        }
-      }
-      await saveReady(preview.version, signal);
+      await saveReady(version, signal);
     });
   }
 
@@ -199,6 +177,66 @@ export default function PhotoPublicationControls({
     });
   }
 
+  async function replaceReady() {
+    if (!status?.ready || !status.hasOriginal) return;
+    const { ready, baseVersion } = status;
+    await run('Reading the private original…', async (signal) => {
+      const prepared = await prepareDraftDerivatives(
+        originalUrl(photoId),
+        placement,
+        signal,
+        () => setWorking('Preparing replacement JPEGs…'),
+        ready.strictJpeg,
+      );
+      const { creators, copyrightOwners, keywords, ...fields } =
+        ready.snapshot.metadata;
+      const metadata = {
+        ...fields,
+        creators: creators.join('\n'),
+        copyrightOwners: copyrightOwners.join('\n'),
+        keywords: keywords.join('\n'),
+      };
+      const { manifest } = await finalizeDerivativeExports(
+        prepared,
+        createExportMetadata(metadata),
+        signal,
+      );
+      const variants = manifest.variants.map(
+        ({ width, height, bytes, sha256, encodedSha256 }) => ({
+          width,
+          height,
+          bytes,
+          sha256,
+          encodedSha256,
+        }),
+      );
+      const plan = {
+        action: 'prepare-replacement',
+        readyVersion: ready.version,
+        baseVersion,
+        revision,
+        sourceSha256: prepared.sourceSha256,
+        metadata,
+        variants,
+        altText: ready.snapshot.altText,
+      };
+      const version = await stagePhotoDerivatives(
+        base,
+        { ...plan, requestId: requestId(JSON.stringify(plan)) },
+        variants,
+        prepared.variants.map(({ image }) => image),
+        signal,
+        (index, total) => setWorking(`Checking JPEG ${index} of ${total}…`),
+      );
+      setWorking('Verifying the replacement image set…');
+      await post({ action: 'save-ready', version }, signal);
+      await refresh(signal);
+      setNotice(
+        'Replacement images are Ready. Select Publish to make them public.',
+      );
+    });
+  }
+
   async function withdraw() {
     if (
       !status?.live ||
@@ -224,6 +262,9 @@ export default function PhotoPublicationControls({
 
   const preview = status?.ready ?? status?.prepared;
   const image = preview?.snapshot.variants.at(-1);
+  const needsTag = status?.ready
+    ? !hasTags
+    : preview?.snapshot.tags.length === 0;
   const blocked = disabled || !!working;
   const details = preview
     ? [
@@ -272,8 +313,8 @@ export default function PhotoPublicationControls({
         )}
       {!status?.ready && inputs && (
         <p>
-          Saving as Ready verifies the watermarked files and removes the
-          temporary source from cloud storage.
+          Saving as Ready verifies the watermarked files and keeps the exact
+          uploaded original private.
         </p>
       )}
       <div className="derivative-controls">
@@ -293,12 +334,12 @@ export default function PhotoPublicationControls({
             className="secondary"
             disabled={blocked}
             onClick={() =>
-              void run('Removing the temporary source…', (signal) =>
+              void run('Removing temporary draft files…', (signal) =>
                 saveReady(status.ready!.version, signal),
               )
             }
           >
-            Retry source removal
+            Retry file removal
           </button>
         )}
         <button
@@ -313,8 +354,36 @@ export default function PhotoPublicationControls({
       {preview && image && (
         <section>
           <h3>{status?.ready ? 'Ready' : 'Private preview'}</h3>
+          {status?.ready && status.hasOriginal && (
+            <div className="derivative-controls">
+              <label>
+                Watermark placement
+                <select
+                  value={placement}
+                  disabled={blocked}
+                  onChange={(event) =>
+                    setPlacement(event.currentTarget.value as typeof placement)
+                  }
+                >
+                  <option value="auto">Automatic</option>
+                  {watermarkPlacements.map((position) => (
+                    <option key={position}>{position}</option>
+                  ))}
+                  <option value="none">No watermark</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className="secondary"
+                disabled={blocked || status.sourceRemovalPending}
+                onClick={() => void replaceReady()}
+              >
+                Replace Ready images
+              </button>
+            </div>
+          )}
           {status?.sourceRemovalPending && (
-            <p>Temporary source removal pending.</p>
+            <p>Temporary draft files pending removal.</p>
           )}
           <img
             className="derivative-image"
@@ -383,11 +452,16 @@ export default function PhotoPublicationControls({
           {!status?.ready && preview.snapshot.revision !== revision && (
             <p>The draft changed. Prepare a new preview to publish it.</p>
           )}
+          {needsTag && (
+            <p id={tagHintId}>Add at least one tag before publishing.</p>
+          )}
           <button
             type="button"
             className="primary"
+            aria-describedby={needsTag ? tagHintId : undefined}
             disabled={
               blocked ||
+              needsTag ||
               !!status?.sourceRemovalPending ||
               (!status?.ready && preview.snapshot.revision !== revision)
             }

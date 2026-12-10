@@ -51,6 +51,18 @@ export const POST: APIRoute = ({ locals, request, params }) =>
     if (!input || typeof input !== 'object' || !('action' in input))
       invalid('Supply a publication action.');
     const id = params.id!;
+    if (input.action === 'prepare-replacement') {
+      if (!('readyVersion' in input) || typeof input.readyVersion !== 'number')
+        invalid('Supply the current verified image set.');
+      return Response.json(
+        await service.prepare(
+          id,
+          publishRequest(input),
+          true,
+          input.readyVersion,
+        ),
+      );
+    }
     if (input.action === 'prepare' || input.action === 'prepare-processing')
       return Response.json(
         await service.prepare(

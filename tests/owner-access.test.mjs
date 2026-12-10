@@ -562,11 +562,12 @@ describe('private request boundary', () => {
       const headers = { 'Cf-Access-Jwt-Assertion': await token() };
       const dashboard = await configured.dispatchFetch(
         'https://photos.example.test/dashboard',
-        { headers },
+        { headers, redirect: 'manual' },
       );
-      assert.equal(dashboard.status, 200);
-      assert(
-        (await dashboard.text()).includes('Your photo and collection tools'),
+      assert.equal(dashboard.status, 302);
+      assert.equal(
+        dashboard.headers.get('Location'),
+        '/dashboard/manage-photos',
       );
       assertPrivate(dashboard);
       const session = await configured.dispatchFetch(

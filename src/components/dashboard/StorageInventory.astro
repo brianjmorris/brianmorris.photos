@@ -2,9 +2,13 @@
 import { storageCategories } from '../../catalogue/storage-inventory.ts';
 
 const rows: Record<(typeof storageCategories)[number], [string, string]> = {
+  originals: [
+    'Private originals',
+    'Exact uploaded files retained after Ready for future processing. No automatic expiry.',
+  ],
   draftSources: [
-    'Draft source JPEGs',
-    'Kept until the photo is saved as Ready, the source is removed, or the draft is discarded.',
+    'Draft photo sources',
+    'Become private originals when saved as Ready. Removing the source or discarding the draft deletes the uploaded source file.',
   ],
   draftPreviews: ['Draft thumbnails', 'Kept with the draft source.'],
   pendingUploads: [
@@ -25,7 +29,7 @@ const rows: Record<(typeof storageCategories)[number], [string, string]> = {
   ],
   staged: [
     'Staged image sets',
-    'JPEGs stored during processing or publication preparation. Retiring the draft source removes abandoned files from the Ready workflow. Older previews have no automatic expiry.',
+    'JPEGs stored during processing or publication preparation. Draft cleanup removes abandoned files from the Ready workflow. Older previews have no automatic expiry.',
   ],
   retained: [
     'Recovery image sets',
