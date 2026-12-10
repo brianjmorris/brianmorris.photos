@@ -1,4 +1,5 @@
 import type {
+  GalleryText,
   PhotoPublicationSnapshot,
   PublicationVariant,
 } from '../catalogue/live-photos.ts';
@@ -14,6 +15,7 @@ export interface Status {
   live: { version: number | null; revision: number } | null;
   prepared: Preview | null;
   ready: Preview | null;
+  gallery: GalleryText;
   hasOriginal: boolean;
   sourceRemovalPending: boolean;
 }

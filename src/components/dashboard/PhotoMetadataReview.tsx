@@ -1,16 +1,17 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { cleanTagName, normalizeTagName } from '../../catalogue/model.ts';
-import type {
-  MetadataReviewFields,
-  MetadataReviewPhoto,
-} from '../../catalogue/photo-metadata-review.ts';
+import type { MetadataReviewPhoto } from '../../catalogue/photo-metadata-review.ts';
+import {
+  photoDraftUrl,
+  request,
+  ReviewRequestError,
+} from '../../photo-review/requests.ts';
 import './PhotoMetadataReview.css';
 
-type FieldKey = Exclude<keyof MetadataReviewFields, 'tags'>;
+type FieldKey = 'caption' | 'location';
 const fields: { key: FieldKey; label: string }[] = [
-  { key: 'collections', label: 'Collections' },
   { key: 'caption', label: 'Caption' },
-  { key: 'location', label: 'Location' },
+  { key: 'location', label: 'Gallery location' },
 ];
 
 interface FieldEdit {
@@ -20,6 +21,7 @@ interface FieldEdit {
 }
 
 interface TagTile {
+  id?: string;
   name: string;
   source: 'existing' | 'suggested' | 'new';
   state: 'included' | 'offered' | 'removed';
@@ -28,10 +30,6 @@ interface TagTile {
 interface PhotoEdit {
   fields?: Partial<Record<FieldKey, FieldEdit>>;
   tags?: TagTile[];
-}
-
-function fieldValue(value?: string | string[]) {
-  return Array.isArray(value) ? value.join('\n') : (value ?? '');
 }
 
 function provenance(existing: string, suggested: string, edit: FieldEdit) {
@@ -45,8 +43,9 @@ function provenance(existing: string, suggested: string, edit: FieldEdit) {
 
 function initialTags(photo: MetadataReviewPhoto) {
   const tags = new Map<string, TagTile>();
-  for (const name of photo.current.tags)
+  for (const { id, name } of photo.tags)
     tags.set(normalizeTagName(name), {
+      id,
       name,
       source: 'existing',
       state: 'included',
@@ -57,6 +56,28 @@ function initialTags(photo: MetadataReviewPhoto) {
       tags.set(key, { name, source: 'suggested', state: 'offered' });
   }
   return [...tags.values()];
+}
+
+function changes(photo: MetadataReviewPhoto, edit?: PhotoEdit) {
+  const caption = edit?.fields?.caption?.value.trim();
+  const location = edit?.fields?.location?.value.trim();
+  const selected = edit?.tags?.filter(({ state }) => state === 'included');
+  const ids = selected?.flatMap(({ id }) => (id ? [id] : [])) ?? [];
+  const names = selected?.filter(({ id }) => !id).map(({ name }) => name) ?? [];
+  return {
+    ...(caption !== undefined && caption !== photo.current.caption.trim()
+      ? { caption }
+      : {}),
+    ...(location !== undefined && location !== photo.current.location.trim()
+      ? { location }
+      : {}),
+    ...(selected &&
+    (names.length ||
+      ids.length !== photo.tags.length ||
+      photo.tags.some(({ id }) => !ids.includes(id)))
+      ? { tags: { ids, names } }
+      : {}),
+  };
 }
 
 function TagEditor({
@@ -170,16 +191,129 @@ export default function PhotoMetadataReview({
   const [selection, setSelection] = useState<MetadataReviewPhoto[]>([]);
   const [index, setIndex] = useState(0);
   const [edits, setEdits] = useState<Record<string, PhotoEdit>>({});
-  const photo = selection[index];
+  const [updated, setUpdated] = useState<Record<string, MetadataReviewPhoto>>(
+    {},
+  );
+  const [feedback, setFeedback] = useState<
+    Record<
+      string,
+      {
+        message: string;
+        error?: boolean;
+        conflict?: boolean;
+      }
+    >
+  >({});
+  const [working, setWorking] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const selected = selection[index];
+  const photo = selected && (updated[selected.id] ?? selected);
   const edit = photo ? edits[photo.id] : undefined;
+  const pending = photo ? changes(photo, edit) : {};
+  const result = photo ? feedback[photo.id] : undefined;
+  const hasExamples = selection.some(({ suggested }) => !!suggested);
+
+  async function updatePhoto(photo: MetadataReviewPhoto, reload = false) {
+    const endpoint = photoDraftUrl(photo.id) + '/metadata';
+    setWorking(true);
+    try {
+      const current = await request<
+        Omit<MetadataReviewPhoto, 'thumbnail' | 'suggested'>
+      >(
+        endpoint,
+        reload
+          ? undefined
+          : {
+              expectedRevision: photo.revision,
+              ...changes(photo, edits[photo.id]),
+            },
+      );
+      const next = { ...photo, ...current };
+      setUpdated((all) => ({ ...all, [photo.id]: next }));
+      setEdits((all) => {
+        const previous = all[photo.id];
+        if (!reload || !previous) return { ...all, [photo.id]: {} };
+        const fields = Object.fromEntries(
+          Object.entries(previous.fields ?? {}).filter(
+            ([key, field]) =>
+              field.value.trim() !== photo.current[key as FieldKey].trim(),
+          ),
+        );
+        const removed = new Set(
+          previous.tags
+            ?.filter(({ state, id }) => id && state === 'removed')
+            .map(({ id }) => id),
+        );
+        const additions =
+          previous.tags?.filter(
+            ({ state, id }) => !id && state === 'included',
+          ) ?? [];
+        const tags = initialTags(next).map((tag): TagTile => {
+          if (tag.id && removed.has(tag.id))
+            return { ...tag, state: 'removed' };
+          return additions.some(
+            ({ name }) => normalizeTagName(name) === normalizeTagName(tag.name),
+          )
+            ? { ...tag, state: 'included' }
+            : tag;
+        });
+        for (const addition of additions)
+          if (
+            !tags.some(
+              ({ name }) =>
+                normalizeTagName(name) === normalizeTagName(addition.name),
+            )
+          )
+            tags.push(addition);
+        return { ...all, [photo.id]: { fields, tags } };
+      });
+      if (!reload) setSaved(true);
+      setFeedback((all) => ({
+        ...all,
+        [photo.id]: {
+          message: reload
+            ? 'Saved values reloaded. Review your edits before saving.'
+            : 'Changes saved.',
+        },
+      }));
+    } catch (cause) {
+      const conflict =
+        cause instanceof ReviewRequestError && cause.status === 409;
+      setFeedback((all) => ({
+        ...all,
+        [photo.id]: {
+          message: conflict
+            ? 'This photo changed. Reload saved values to keep reviewing your edits.'
+            : cause instanceof Error
+              ? cause.message
+              : 'Changes could not be saved. Try again.',
+          error: true,
+          conflict: conflict || (reload && all[photo.id]?.conflict),
+        },
+      }));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  function refreshLibrary() {
+    if (
+      saved &&
+      !photos.some(
+        (item) =>
+          Object.keys(changes(updated[item.id] ?? item, edits[item.id])).length,
+      )
+    )
+      location.reload();
+  }
 
   function changeField(
     photo: MetadataReviewPhoto,
     key: FieldKey,
     value: string,
   ) {
-    const existing = fieldValue(photo.current[key]).trim();
-    const suggested = fieldValue(photo.suggested?.[key]).trim();
+    const existing = photo.current[key].trim();
+    const suggested = photo.suggested?.[key].trim() ?? '';
     setEdits((current) => {
       const previous = current[photo.id]?.fields?.[key];
       const text = value.trim();
@@ -230,20 +364,27 @@ export default function PhotoMetadataReview({
         disabled={!selection.length}
         onClick={() => {
           setIndex(0);
-          setEdits({});
           dialog.current?.showModal();
         }}
       >
-        Suggest Metadata
+        Review Metadata
       </button>
       <dialog
         ref={dialog}
         className="metadata-review"
         aria-labelledby={titleId}
+        onCancel={(event) => {
+          if (working) event.preventDefault();
+        }}
+        onClose={refreshLibrary}
       >
         <header>
-          <h2 id={titleId}>Suggest Metadata</h2>
-          <p>Sample suggestions · Preview only</p>
+          <h2 id={titleId}>Review Metadata</h2>
+          <p>Save edits for this photo. Use Publish to update the gallery.</p>
+          <p>Manage embedded JPEG metadata in the photo editor.</p>
+          {hasExamples && (
+            <p>Sample suggestions are shown for preview photos.</p>
+          )}
         </header>
         {photo && (
           <>
@@ -258,116 +399,161 @@ export default function PhotoMetadataReview({
                 </p>
               </div>
             </div>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Field</th>
-                  <th scope="col">Review value</th>
-                  <th scope="col">Sample suggestion</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">Tags</th>
-                  <td colSpan={2}>
-                    <TagEditor
-                      key={photo.id}
-                      tags={edit?.tags ?? initialTags(photo)}
-                      onChange={(tags) =>
-                        setEdits((current) => ({
-                          ...current,
-                          [photo.id]: { ...current[photo.id], tags },
-                        }))
-                      }
-                    />
-                  </td>
-                </tr>
-                {fields.map(({ key, label }) => {
-                  const existing = fieldValue(photo.current[key]);
-                  const suggested = fieldValue(photo.suggested?.[key]);
-                  const field = edit?.fields?.[key] ?? {
-                    value: existing,
-                    fromSuggestion: false,
-                    cleared: false,
-                  };
-                  const origin = provenance(existing, suggested, field);
-                  return (
-                    <tr key={key} data-field={key}>
-                      <th scope="row">{label}</th>
-                      <td>
-                        <textarea
-                          aria-label={label}
-                          value={field.value}
-                          rows={key === 'caption' ? 3 : 2}
-                          placeholder={
-                            key === 'collections'
-                              ? 'One collection per line'
-                              : undefined
-                          }
-                          onChange={(event) =>
-                            changeField(photo, key, event.currentTarget.value)
-                          }
-                        />
-                        {origin && (
-                          <small className="metadata-provenance" role="status">
-                            {origin}
-                          </small>
-                        )}
-                        {field.value !== existing && (
-                          <button
-                            className="metadata-field-action"
-                            type="button"
-                            onClick={() => changeField(photo, key, existing)}
-                          >
-                            Restore existing
-                          </button>
-                        )}
-                      </td>
-                      <td>
-                        {suggested ? (
-                          <>
-                            <p className="metadata-suggested-value">
-                              {suggested}
-                            </p>
-                            <small className="metadata-provenance">
-                              Suggested
-                            </small>
-                            <button
-                              type="button"
-                              className="metadata-field-action"
-                              disabled={field.value === suggested}
-                              onClick={() => changeField(photo, key, suggested)}
+            <fieldset disabled={working}>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Field</th>
+                    <th scope="col">Review value</th>
+                    {hasExamples && <th scope="col">Sample suggestion</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Tags</th>
+                    <td colSpan={hasExamples ? 2 : 1}>
+                      <TagEditor
+                        key={photo.id}
+                        tags={edit?.tags ?? initialTags(photo)}
+                        onChange={(tags) =>
+                          setEdits((current) => ({
+                            ...current,
+                            [photo.id]: { ...current[photo.id], tags },
+                          }))
+                        }
+                      />
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Collections</th>
+                    <td colSpan={hasExamples ? 2 : 1}>
+                      {photo.current.collections.join(', ') || 'None'}
+                    </td>
+                  </tr>
+                  {fields.map(({ key, label }) => {
+                    const existing = photo.current[key];
+                    const suggested = photo.suggested?.[key] ?? '';
+                    const field = edit?.fields?.[key] ?? {
+                      value: existing,
+                      fromSuggestion: false,
+                      cleared: false,
+                    };
+                    const origin = provenance(existing, suggested, field);
+                    return (
+                      <tr key={key} data-field={key}>
+                        <th scope="row">{label}</th>
+                        <td>
+                          <textarea
+                            aria-label={label}
+                            value={field.value}
+                            rows={key === 'caption' ? 3 : 2}
+                            maxLength={key === 'caption' ? 10000 : 200}
+                            onChange={(event) =>
+                              changeField(photo, key, event.currentTarget.value)
+                            }
+                          />
+                          {origin && (
+                            <small
+                              className="metadata-provenance"
+                              role="status"
                             >
-                              Use suggestion
-                            </button>
-                          </>
-                        ) : (
-                          '—'
+                              {origin}
+                            </small>
+                          )}
+                          {field.value !== existing && (
+                            <>
+                              <p className="metadata-saved-value">
+                                Saved value: {existing || 'Empty'}
+                              </p>
+                              <button
+                                className="metadata-field-action"
+                                type="button"
+                                onClick={() =>
+                                  changeField(photo, key, existing)
+                                }
+                              >
+                                Restore existing
+                              </button>
+                            </>
+                          )}
+                        </td>
+                        {hasExamples && (
+                          <td>
+                            {suggested ? (
+                              <>
+                                <p className="metadata-suggested-value">
+                                  {suggested}
+                                </p>
+                                <small className="metadata-provenance">
+                                  Suggested
+                                </small>
+                                <button
+                                  type="button"
+                                  className="metadata-field-action"
+                                  disabled={field.value === suggested}
+                                  onClick={() =>
+                                    changeField(photo, key, suggested)
+                                  }
+                                >
+                                  Use suggestion
+                                </button>
+                              </>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
                         )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </fieldset>
+            {result && (
+              <p role={result.error ? 'alert' : 'status'}>{result.message}</p>
+            )}
           </>
         )}
         <footer>
           <button
             type="button"
-            disabled={index === 0}
+            disabled={working || index === 0}
             onClick={() => setIndex(index - 1)}
           >
             Previous
           </button>
           <button
             type="button"
-            disabled={index + 1 >= selection.length}
+            disabled={working || index + 1 >= selection.length}
             onClick={() => setIndex(index + 1)}
           >
             Next
           </button>
-          <button type="button" onClick={() => dialog.current?.close()}>
+          {photo && result?.conflict && (
+            <button
+              type="button"
+              disabled={working}
+              onClick={() => void updatePhoto(photo, true)}
+            >
+              Reload saved values
+            </button>
+          )}
+          {photo && (
+            <button
+              type="button"
+              disabled={
+                working || !!result?.conflict || !Object.keys(pending).length
+              }
+              onClick={() => void updatePhoto(photo)}
+            >
+              {working ? 'Working…' : 'Save changes'}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={working}
+            onClick={() => dialog.current?.close()}
+          >
             Close
           </button>
         </footer>

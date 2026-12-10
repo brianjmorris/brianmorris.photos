@@ -297,6 +297,57 @@ export class CatalogueRepository {
     return this.photoResult(id, result.at(-1)!.results[0])!;
   }
 
+  async savePhotoGalleryDraft(
+    id: string,
+    expectedRevision: number,
+    changes: {
+      caption?: string;
+      location?: string;
+      tags?: { ids: string[]; names: string[] };
+    },
+    now = Date.now(),
+  ) {
+    validRevision(expectedRevision);
+    const current = await this.getPhotoDraft(id);
+    if (!current)
+      throw new CatalogueError('not_found', 'Photo draft unavailable.');
+    if (current.revision !== expectedRevision)
+      throw new CatalogueError(
+        'conflict',
+        'The photo changed. Reload saved values before saving.',
+      );
+    const caption = text(changes.caption, 10000)?.trim() ?? null;
+    const location = text(changes.location, 200)?.trim() ?? null;
+    const names = proposedTagNames(changes.tags?.names);
+    const tagIds = changes.tags?.ids ?? current.tagIds;
+    if (!changes.tags && caption === null && location === null)
+      invalid('Choose at least one change to save.');
+    await writeCatalogueBatch(this.db, [
+      ...this.resolveOrCreateTagStatements(names, now),
+      ...this.photoStatements(
+        id,
+        expectedRevision + 1,
+        tagIds,
+        now,
+        undefined,
+        names,
+      ),
+      ...(caption === null && location === null
+        ? []
+        : [
+            this.statement(
+              `INSERT INTO photo_gallery_drafts (photo_id, caption, location) VALUES (?, ?, ?)
+            ON CONFLICT(photo_id) DO UPDATE SET
+              caption=coalesce(excluded.caption,photo_gallery_drafts.caption),
+              location=coalesce(excluded.location,photo_gallery_drafts.location)`,
+              id,
+              caption,
+              location,
+            ),
+          ]),
+    ]);
+  }
+
   async getPhotoCaptureDraft(id: string) {
     const photo = await this.getPhotoDraft(id);
     if (!photo) throw new CatalogueError('not_found', 'Photograph not found.');

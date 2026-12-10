@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  applyGalleryText,
   ownerPhotoAssetPath,
   photoPublicationPath,
   type PublicationVariant,
@@ -261,6 +262,17 @@ export default function PhotoPublicationControls({
   }
 
   const preview = status?.ready ?? status?.prepared;
+  const gallery =
+    preview &&
+    applyGalleryText(
+      preview.snapshot.metadata,
+      status?.ready ? status.gallery : null,
+    );
+  const galleryLocation = gallery
+    ? [gallery.place, gallery.city, gallery.region, gallery.country]
+        .filter(Boolean)
+        .join(', ')
+    : '';
   const image = preview?.snapshot.variants.at(-1);
   const needsTag = status?.ready
     ? !hasTags
@@ -397,9 +409,7 @@ export default function PhotoPublicationControls({
               <strong>{preview.snapshot.metadata.title}</strong>
             </p>
           )}
-          {preview.snapshot.metadata.caption && (
-            <p>{preview.snapshot.metadata.caption}</p>
-          )}
+          {gallery?.caption && <p>{gallery.caption}</p>}
           <p>
             {[
               preview.snapshot.metadata.credit,
@@ -418,23 +428,7 @@ export default function PhotoPublicationControls({
               ))}
             </dl>
           )}
-          {[
-            preview.snapshot.metadata.place,
-            preview.snapshot.metadata.city,
-            preview.snapshot.metadata.region,
-            preview.snapshot.metadata.country,
-          ].some(Boolean) && (
-            <p>
-              {[
-                preview.snapshot.metadata.place,
-                preview.snapshot.metadata.city,
-                preview.snapshot.metadata.region,
-                preview.snapshot.metadata.country,
-              ]
-                .filter(Boolean)
-                .join(', ')}
-            </p>
-          )}
+          {galleryLocation && <p>{galleryLocation}</p>}
           {!status?.ready && (
             <ul aria-label="Tags included in this release">
               {preview.snapshot.tags.map((tag) => (

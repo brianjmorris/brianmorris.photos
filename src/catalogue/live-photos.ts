@@ -31,6 +31,24 @@ export interface PhotoPublicationSnapshot {
   variants: PublicationVariant[];
 }
 
+export interface GalleryText {
+  caption: string | null;
+  location: string | null;
+}
+
+export function applyGalleryText(
+  metadata: PhotoPublicationSnapshot['metadata'],
+  gallery?: GalleryText | null,
+): PhotoPublicationSnapshot['metadata'] {
+  return {
+    ...metadata,
+    caption: gallery?.caption ?? metadata.caption,
+    ...(gallery?.location == null
+      ? {}
+      : { place: gallery.location, city: '', region: '', country: '' }),
+  };
+}
+
 export function publicationAssetKey(
   id: string,
   version: number,

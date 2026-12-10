@@ -13,8 +13,10 @@ import {
   draftAttachmentPrefix,
 } from '../catalogue/draft-attachments.ts';
 import {
+  applyGalleryText,
   publicationAssetKey,
   readLivePhoto,
+  type GalleryText,
   type PhotoPublicationSnapshot,
   type PublicationVariant,
 } from '../catalogue/live-photos.ts';
@@ -313,9 +315,11 @@ export class PhotoPublication {
         WHERE j.photo_id=?1 AND j.operation='publish' AND r.base_version=a.version AND r.sealed_at IS NOT NULL
         ORDER BY j.version DESC LIMIT 1) AS prepared,
       (SELECT version FROM photo_ready_sets WHERE photo_id=?1) AS ready,
+      g.caption AS gallery_caption,g.location AS gallery_location,
       EXISTS (SELECT 1 FROM photo_private_originals WHERE photo_id=?1) AS has_original
       FROM catalogue_active_release a LEFT JOIN published_photos p ON p.photo_id=?1
-      LEFT JOIN catalogue_live_photos l ON l.photo_id=p.photo_id WHERE a.singleton=1`,
+      LEFT JOIN catalogue_live_photos l ON l.photo_id=p.photo_id
+      LEFT JOIN photo_gallery_drafts g ON g.photo_id=?1 WHERE a.singleton=1`,
       photoId,
     ).first<{
       base: number;
@@ -324,6 +328,8 @@ export class PhotoPublication {
       prepared: number | null;
       ready: number | null;
       has_original: number;
+      gallery_caption: string | null;
+      gallery_location: string | null;
     }>();
     if (!row) throw new Error('Publication storage is unavailable.');
     return {
@@ -337,6 +343,7 @@ export class PhotoPublication {
           ? null
           : await this.preview(photoId, row.prepared),
       ready: row.ready === null ? null : await this.preview(photoId, row.ready),
+      gallery: { caption: row.gallery_caption, location: row.gallery_location },
       hasOriginal: Boolean(row.has_original),
       sourceRemovalPending:
         row.ready !== null &&
@@ -562,11 +569,19 @@ export class PhotoPublication {
       steps: ['assets'],
       artifacts: [manifestRequirement],
     });
+    const gallery = options.processing
+      ? null
+      : await this.sql(
+          `SELECT g.caption,g.location FROM photo_gallery_drafts g JOIN photo_drafts d USING(photo_id)
+           WHERE g.photo_id=? AND d.revision=?`,
+          photoId,
+          input.revision,
+        ).first<GalleryText>();
     const snapshot: PhotoPublicationSnapshot = {
       photoId,
       revision: input.revision,
       firstPublishedAt: date?.date ?? Date.now(),
-      metadata,
+      metadata: applyGalleryText(metadata, gallery),
       altText: input.altText,
       variants: input.variants,
       tags: rows.map(({ fresh, aliases, ...tag }) => ({

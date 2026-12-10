@@ -3,7 +3,10 @@ import { env } from 'cloudflare:workers';
 import EditorLayout from '../../components/dashboard/EditorLayout.astro';
 import PhotoImportDialog from '../../components/dashboard/PhotoImportDialog.tsx';
 import PhotoMetadataReview from '../../components/dashboard/PhotoMetadataReview.tsx';
-import { readMetadataReviewPreview } from '../../catalogue/photo-metadata-review.ts';
+import {
+  metadataReviewExample,
+  readMetadataReview,
+} from '../../catalogue/photo-metadata-review.ts';
 import {
   collectionError,
   readCollectionBody,
@@ -153,12 +156,18 @@ if (env.CATALOGUE) {
 }
 const hasAssignments =
   options.tags.length > 0 || options.collections.length > 0;
-const metadataReview =
-  available &&
-  env.CATALOGUE &&
+const editable = page.items.filter(
+  ({ draftRevision }) => draftRevision !== null,
+);
+const showExamples =
   env.LOCAL_METADATA_REVIEW === '1' &&
-  ['127.0.0.1', 'localhost'].includes(Astro.url.hostname)
-    ? await readMetadataReviewPreview(env.CATALOGUE, page.items)
+  ['127.0.0.1', 'localhost'].includes(Astro.url.hostname);
+const metadataReview =
+  available && env.CATALOGUE
+    ? await readMetadataReview(
+        env.CATALOGUE,
+        editable.map(({ id }) => id),
+      )
     : [];
 const hasSelection =
   (hasAssignments || metadataReview.length > 0) &&
@@ -330,7 +339,26 @@ const selectedIds = new Set(bulk.photos.map((value) => value.split(':')[0]));
                 Save changes
               </button>
               {metadataReview.length > 0 && (
-                <PhotoMetadataReview client:load photos={metadataReview} />
+                <PhotoMetadataReview
+                  client:load
+                  photos={editable.flatMap((item) => {
+                    const photo = metadataReview.find(
+                      ({ id }) => id === item.id,
+                    );
+                    return photo
+                      ? [
+                          {
+                            ...photo,
+                            thumbnail: item.thumbnail,
+                            suggested:
+                              showExamples && item.title
+                                ? metadataReviewExample(item.title)
+                                : undefined,
+                          },
+                        ]
+                      : [];
+                  })}
+                />
               )}
             </form>
           )}
