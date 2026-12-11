@@ -6,23 +6,25 @@ import {
   publicSearchHref,
   searchGroups,
   searchQueryLimit,
+  type SearchCategory,
   type SearchResults,
 } from '../discovery/search.ts';
 
 interface Props {
   query: string;
+  category: SearchCategory | null;
   results: SearchResults;
   unavailable: boolean;
 }
 
-const { query, results, unavailable } = Astro.props;
+const { query, category, results, unavailable } = Astro.props;
 const count = Object.values(results).flat().length;
 const searched = !!normalizeSearch(query);
 ---
 
 <BaseLayout
   title="Explore · Brian Morris Photography"
-  description="Search published places, collections and tags."
+  description="Search published places, collections, tags, photo captions and collection notes."
 >
   <div class="explore" data-search>
     <a class="search-back" href="/">
@@ -30,7 +32,9 @@ const searched = !!normalizeSearch(query);
     </a>
     <h1>Explore</h1>
     <form role="search" action="/explore" method="get">
-      <label for="catalogue-search">Search places, collections and tags</label>
+      <label for="catalogue-search">
+        Search places, collections, tags, captions and Notes
+      </label>
       <div class="search-controls">
         <input
           type="search"
@@ -40,6 +44,16 @@ const searched = !!normalizeSearch(query);
           maxlength={searchQueryLimit}
           autocomplete="off"
         />
+        <select name="type" aria-label="Search category">
+          <option value="" selected={category === null}>
+            All categories
+          </option>
+          {searchGroups.map(({ kind, label }) => (
+            <option value={kind} selected={category === kind}>
+              {label}
+            </option>
+          ))}
+        </select>
         <button type="submit">Search</button>
       </div>
     </form>
@@ -52,7 +66,7 @@ const searched = !!normalizeSearch(query);
       {unavailable
         ? 'Search is temporarily unavailable. Try again.'
         : searched && !count
-          ? 'No matching places, collections or tags.'
+          ? 'No results found.'
           : ''}
     </p>
     <div class="search-results" data-search-results>
@@ -118,12 +132,14 @@ const searched = !!normalizeSearch(query);
   }
 
   .search-controls {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 0.5rem;
     max-width: 58rem;
   }
 
   input,
+  select,
   button {
     box-sizing: border-box;
     min-height: 2.75rem;
@@ -132,8 +148,8 @@ const searched = !!normalizeSearch(query);
     font: inherit;
   }
 
-  input {
-    flex: 1;
+  input,
+  select {
     min-width: 0;
     border: 1px solid var(--line);
     background: #fdfcf8;
@@ -145,6 +161,16 @@ const searched = !!normalizeSearch(query);
     background: var(--accent);
     color: white;
     cursor: pointer;
+  }
+
+  @media (max-width: 38rem) {
+    .search-controls {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .search-controls input {
+      grid-column: 1 / -1;
+    }
   }
 
   .explore :global(:focus-visible) {

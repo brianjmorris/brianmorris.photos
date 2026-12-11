@@ -915,6 +915,10 @@ export async function verifyPhotoPublication(
     await readLivePhoto(database, ingest.photoId),
     galleryBefore,
   );
+  const gallerySearchPath = '/api/public/search?q=reviewed+gallery';
+  const searchBeforePublish = await publicGet(gallerySearchPath);
+  assert.equal(searchBeforePublish.status, 200);
+  assert.deepEqual((await searchBeforePublish.json()).photo, []);
   const replacementPublished = await readyAction({
     ...publishReady,
     requestId: randomUUID(),
@@ -937,6 +941,16 @@ export async function verifyPhotoPublication(
   const galleryHtml = await galleryPage.text();
   assert.match(galleryHtml, /Reviewed gallery caption/);
   assert.match(galleryHtml, /Reviewed harbour/);
+  const searchAfterPublish = await publicGet(`${gallerySearchPath}&type=photo`);
+  assert.equal(searchAfterPublish.status, 200);
+  const [captionResult] = (await searchAfterPublish.json()).photo;
+  assert.equal(captionResult.id, ingest.photoId);
+  assert.equal(captionResult.excerpt, changes.caption);
+  const searchPage = await publicGet('/explore?q=reviewed+gallery&type=photo');
+  assert.equal(searchPage.status, 200);
+  const searchHtml = await searchPage.text();
+  assert.match(searchHtml, /Reviewed gallery caption/);
+  assert.match(searchHtml, /<option\b[^>]*\bvalue="photo"[^>]*\sselected\b/);
   const replacementPublic = publicationAssetPath(
     ingest.photoId,
     nextRelease.version,

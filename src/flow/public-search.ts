@@ -1,11 +1,11 @@
 import {
   emptySearchResults,
-  findPublicSearch,
   normalizeSearch,
   publicSearchDetail,
   publicSearchHref,
+  readSearchCategory,
   searchGroups,
-  type SearchLexicon,
+  type SearchCategory,
   type SearchResult,
   type SearchResults,
 } from '../discovery/search.ts';
@@ -14,29 +14,16 @@ const root = document.querySelector<HTMLElement>('[data-search]');
 
 if (root) {
   const input = root.querySelector<HTMLInputElement>('input[name="q"]')!;
+  const categoryInput = root.querySelector<HTMLSelectElement>(
+    'select[name="type"]',
+  )!;
   const status = root.querySelector<HTMLElement>('[data-search-status]')!;
   const results = root.querySelector<HTMLElement>('[data-search-results]')!;
-  let lexicon: Promise<SearchLexicon> | undefined;
   let active: AbortController | undefined;
   const groups = searchGroups.map(({ kind }) => ({
     kind,
     section: results.querySelector<HTMLElement>(`[data-group="${kind}"]`)!,
   }));
-
-  function loadLexicon() {
-    if (lexicon) return lexicon;
-    const pending = fetch('/api/public/search')
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Search unavailable');
-        return (await response.json()) as SearchLexicon;
-      })
-      .catch((error) => {
-        if (lexicon === pending) lexicon = undefined;
-        throw error;
-      });
-    lexicon = pending;
-    return pending;
-  }
 
   function item(result: SearchResult) {
     const row = document.createElement('li');
@@ -58,38 +45,36 @@ if (root) {
     }
   }
 
-  function remember(query: string) {
+  function remember(query: string, category: SearchCategory | null) {
     const url = new URL(window.location.href);
     if (query) url.searchParams.set('q', query);
     else url.searchParams.delete('q');
+    if (category) url.searchParams.set('type', category);
+    else url.searchParams.delete('type');
     if (url.href !== window.location.href)
       history.replaceState(history.state, '', url);
   }
 
-  async function update(query: string, signal: AbortSignal) {
+  async function update(
+    query: string,
+    category: SearchCategory | null,
+    signal: AbortSignal,
+  ) {
     try {
-      const snapshot = await loadLexicon();
+      await new Promise((resolve) => window.setTimeout(resolve, 140));
       if (signal.aborted) return;
-      let matches;
-      if (snapshot.complete) {
-        matches = findPublicSearch(snapshot.entries, query);
-      } else {
-        await new Promise((resolve) => window.setTimeout(resolve, 140));
-        if (signal.aborted) return;
-        const response = await fetch(
-          '/api/public/search?' + new URLSearchParams({ q: query }),
-          { signal },
-        );
-        if (!response.ok) throw new Error('Search unavailable');
-        matches = (await response.json()) as SearchResults;
-      }
+      const params = new URLSearchParams({ q: query });
+      if (category) params.set('type', category);
+      const response = await fetch('/api/public/search?' + params, { signal });
+      if (!response.ok) throw new Error('Search unavailable');
+      const matches = (await response.json()) as SearchResults;
       if (signal.aborted) return;
       render(matches);
-      remember(query);
+      remember(query, category);
       const count = Object.values(matches).flat().length;
       status.textContent = count
         ? `Showing ${count} ${count === 1 ? 'result' : 'results'}.`
-        : 'No matching places, collections or tags.';
+        : 'No results found.';
     } catch {
       if (signal.aborted) return;
       render(emptySearchResults());
@@ -100,27 +85,26 @@ if (root) {
   function search() {
     active?.abort();
     const query = input.value;
+    const category = readSearchCategory(categoryInput.value);
     if (!normalizeSearch(query)) {
       render(emptySearchResults());
-      remember('');
+      remember('', category);
       status.textContent = '';
       return;
     }
     active = new AbortController();
     status.textContent = 'Searching…';
-    void update(query, active.signal);
+    void update(query, category, active.signal);
   }
 
-  input.addEventListener('focus', () => void loadLexicon().catch(() => {}));
   input.addEventListener('input', (event) => {
     if (!(event as InputEvent).isComposing) search();
   });
   input.addEventListener('compositionend', search);
+  categoryInput.addEventListener('change', search);
   window.addEventListener('pageshow', (event) => {
     if (!event.persisted) return;
     // Reload the release after returning from a photo via browser history.
-    active?.abort();
-    lexicon = undefined;
     search();
   });
 
