@@ -40,7 +40,11 @@ globalThis.onmessage = async ({ data }: MessageEvent<DerivativeRequest>) => {
     const largest = geometry.at(-1);
     if (!largest)
       throw new Error('This photo is too narrow to apply a legible watermark.');
-    bitmap ??= await createImageBitmap(image, {
+    const primary =
+      colour?.thumbnailOffset === undefined
+        ? image
+        : image.slice(0, colour.thumbnailOffset, 'image/jpeg');
+    bitmap ??= await createImageBitmap(primary, {
       imageOrientation: 'from-image',
       colorSpaceConversion: 'default',
       ...(!strict
