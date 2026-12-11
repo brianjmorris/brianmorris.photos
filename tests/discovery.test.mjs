@@ -23,10 +23,16 @@ import { seedCatalogue } from './helpers/catalogue-fixtures.mjs';
 import { attachBrowseFixtures } from './helpers/published-browse.mjs';
 import { readRelatedCollections } from '../src/discovery/related-collections.ts';
 import {
+  readCategorySearchPage,
   readSearchLexicon,
   readSearchResults,
 } from '../src/discovery/search-catalogue.ts';
-import { findPublicSearch, publicSearchHref } from '../src/discovery/search.ts';
+import {
+  findPublicSearch,
+  publicSearchHref,
+  readSearchPageRequest,
+  searchPageLinks,
+} from '../src/discovery/search.ts';
 import { indexingAllowed, jsonLdText } from '../src/discovery/page-metadata.ts';
 import {
   sitemapIndex,
@@ -102,15 +108,20 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     await applyLocalMigrations(db, '0013_photo_publication.sql');
     const fixture = await seedCatalogue(db, 1000, { dense: true });
     const [legacy, ...active] = fixture.expected;
+    const testCaptions = [
+      'Québec blue heron',
+      'Amber kestrel',
+      'A creek below the coastal forest after several days of rain in the hills overlooking the village',
+      'Forest above a coastal trail',
+      'Coastal forestry',
+    ];
     await attachBrowseFixtures(
       db,
       active.map((photo, index) =>
-        index < 2
+        index < testCaptions.length
           ? {
               ...photo,
-              metadata: {
-                caption: index === 0 ? 'Québec blue heron' : 'Amber kestrel',
-              },
+              metadata: { caption: testCaptions[index] },
             }
           : photo,
       ),
@@ -188,6 +199,31 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.equal(captionMatch.id, active[0].id);
     assert.equal(captionMatch.excerpt, 'Québec blue heron');
     assert.equal(publicSearchHref(captionMatch), `/photos/${active[0].id}`);
+    const expectedEditorialOrder = active.slice(2, 5).map(({ id }) => id);
+    const captionRelevance = await readSearchResults(db, 'coastal forest');
+    assert.deepEqual(
+      captionRelevance.photo.map(({ id }) => id),
+      expectedEditorialOrder,
+    );
+    const focusedRelevance = await readCategorySearchPage(
+      db,
+      'coastal forest',
+      'photo',
+      {
+        number: 1,
+        version: null,
+      },
+    );
+    assert.deepEqual(
+      focusedRelevance.results.photo.map(({ id }) => id),
+      expectedEditorialOrder,
+    );
+    const singleWord = (await readSearchResults(db, 'forest', 'photo')).photo;
+    assert.deepEqual(
+      new Set(singleWord.slice(0, 2).map(({ id }) => id)),
+      new Set(expectedEditorialOrder.slice(0, 2)),
+    );
+    assert.equal(singleWord[2].id, expectedEditorialOrder[2]);
     assert.deepEqual(
       (await readSearchResults(db, 'queb OR kestrel')).photo,
       [],
@@ -200,6 +236,47 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     const photographs = await readSearchResults(db, 'published', 'photo');
     assert.equal(photographs.photo.length, 20);
     assert.deepEqual(photographs.collection, []);
+    const first = { number: 1, version: null };
+    const firstPhotos = await readCategorySearchPage(
+      db,
+      'published',
+      'photo',
+      first,
+    );
+    assert.deepEqual(firstPhotos.results.photo, photographs.photo);
+    assert(firstPhotos.hasNext);
+    const { next: nextSearchUrl } = searchPageLinks(
+      'published',
+      'photo',
+      firstPhotos,
+    );
+    const nextRequest = readSearchPageRequest(
+      new URL(nextSearchUrl, 'https://photos.test').searchParams,
+    );
+    const secondPhotos = await readCategorySearchPage(
+      db,
+      'published',
+      'photo',
+      nextRequest,
+    );
+    assert.equal(secondPhotos.number, 2);
+    assert.equal(secondPhotos.results.photo.length, 20);
+    assert.equal(
+      new Set(
+        [...firstPhotos.results.photo, ...secondPhotos.results.photo].map(
+          ({ id }) => id,
+        ),
+      ).size,
+      40,
+    );
+    assert.equal(
+      searchPageLinks('published', 'photo', secondPhotos).previous,
+      '/explore?q=published&type=photo',
+    );
+    assert.deepEqual(
+      readSearchPageRequest(new URLSearchParams('page=2000000000000000&v=1')),
+      first,
+    );
     const [notesMatch] = (await readSearchResults(db, 'approved coll'))
       .collection;
     assert.equal(notesMatch.id, editorial.collectionId);
@@ -262,6 +339,72 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
         ({ id }) => id,
       ),
       [editorial.collectionId, otherEditorial.collectionId],
+    );
+    const denseTags = active.find(({ tagIds }) => tagIds.length === 64).tagIds;
+    const noteFixtures = [];
+    for (const [index, tag] of denseTags.slice(4, 29).entries()) {
+      noteFixtures.push(
+        await save.createDraft({
+          tagIds: [denseTags[0], tag],
+          name: index < 12 ? `Winter marsh ${index}` : `Wetland ${index}`,
+          notes:
+            index >= 12 && index < 15
+              ? `A winter marsh with open water. ${testCaptions[index - 10]}`
+              : 'A winter marsh with open water',
+          featuredOrder: null,
+          coverPhotoId: null,
+        }),
+      );
+    }
+    await db.batch(
+      noteFixtures.map(({ collectionId, revision }) =>
+        db
+          .prepare('INSERT INTO published_collections VALUES (?,?)')
+          .bind(collectionId, revision),
+      ),
+    );
+    const firstCollections = await readCategorySearchPage(
+      db,
+      'winter marsh',
+      'collection',
+      first,
+    );
+    const secondCollections = await readCategorySearchPage(
+      db,
+      'winter marsh',
+      'collection',
+      { number: 2, version: firstCollections.version },
+    );
+    assert(firstCollections.hasNext);
+    assert.equal(firstCollections.results.collection.length, 20);
+    assert.equal(secondCollections.results.collection.length, 5);
+    assert(!secondCollections.hasNext);
+    const combined = [
+      ...firstCollections.results.collection,
+      ...secondCollections.results.collection,
+    ];
+    assert.equal(new Set(combined.map(({ id }) => id)).size, 25);
+    assert(
+      combined
+        .slice(0, 12)
+        .every(
+          ({ name, excerpt }) => name.startsWith('Winter marsh') && excerpt,
+        ),
+    );
+    const notesRelevance = await readCategorySearchPage(
+      db,
+      'coastal forest',
+      'collection',
+      first,
+    );
+    assert.deepEqual(
+      notesRelevance.results.collection.map(({ id }) => id),
+      noteFixtures.slice(12, 15).map(({ collectionId }) => collectionId),
+    );
+    assert(
+      combined
+        .slice(12)
+        .every(({ name, excerpt }) => name.startsWith('Wetland') && excerpt),
     );
 
     await db
@@ -451,6 +594,18 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.equal(refreshed.photos[0].places[0].name, 'New place');
     assert.match(refreshed.photos[0].thumbnail.src, /\/image\/10001\//);
     assert.equal((await readSearchLexicon(db)).version, 10001);
+    const restarted = await readCategorySearchPage(
+      db,
+      'published',
+      'photo',
+      nextRequest,
+    );
+    assert.equal(restarted.number, 1);
+    assert.equal(restarted.version, 10001);
+    assert.deepEqual(
+      restarted,
+      await readCategorySearchPage(db, 'published', 'photo', first),
+    );
     assert.deepEqual((await readSearchResults(db, 'queb her')).photo, []);
     assert.deepEqual((await readSearchResults(db, 'amber kestrel')).photo, []);
     assert.deepEqual(
@@ -513,6 +668,15 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
       'search-place-1600',
     );
     assert.equal((await readSearchResults(db, 'havne')).tag[0].id, scoped.id);
+    const lastPlaces = await readCategorySearchPage(
+      db,
+      'Synthetic Place',
+      'place',
+      { number: 80, version: 10001 },
+    );
+    assert.equal(lastPlaces.results.place.length, 20);
+    assert.equal(lastPlaces.results.place.at(-1).id, 'search-place-1600');
+    assert(!lastPlaces.hasNext);
   } finally {
     await local.close();
   }

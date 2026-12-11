@@ -3,7 +3,7 @@ import { scopePath } from '../flow/view.ts';
 
 export const searchQueryLimit = 120;
 const searchResultsPerGroup = 5;
-const searchResultsPerCategory = 20;
+export const searchPageSize = 20;
 export const searchNameGroups = [
   { kind: 'place', label: 'Places' },
   { kind: 'collection', label: 'Collections' },
@@ -22,7 +22,7 @@ export function readSearchCategory(value: string | null) {
 }
 
 export function searchResultLimit(category: SearchCategory | null) {
-  return category ? searchResultsPerCategory : searchResultsPerGroup;
+  return category ? searchPageSize : searchResultsPerGroup;
 }
 
 export interface PublicSearchEntry {
@@ -56,6 +56,66 @@ export type SearchResult = NameSearchResult | PhotoSearchResult;
 export type SearchResults = Record<SearchKind, NameSearchResult[]> & {
   photo: PhotoSearchResult[];
 };
+
+export interface SearchPageRequest {
+  number: number;
+  version: number | null;
+}
+
+export interface SearchPage {
+  results: SearchResults;
+  number: number;
+  version: number;
+  hasNext: boolean;
+}
+
+export function readSearchPageRequest(
+  params: URLSearchParams,
+): SearchPageRequest {
+  const number = positiveInteger(params.get('page'));
+  const version = positiveInteger(params.get('v'));
+  const maxPage = Math.floor(Number.MAX_SAFE_INTEGER / searchPageSize);
+  return number && version && number <= maxPage
+    ? { number, version }
+    : { number: 1, version: null };
+}
+
+function positiveInteger(raw: string | null) {
+  if (!raw || !/^[1-9]\d{0,15}$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+export function publicSearchPageHref(
+  query: string,
+  category: SearchCategory,
+  number = 1,
+  version?: number,
+) {
+  const params = new URLSearchParams({ q: query, type: category });
+  if (number > 1 && version !== undefined) {
+    params.set('page', String(number));
+    params.set('v', String(version));
+  }
+  return `/explore?${params}`;
+}
+
+export function searchPageLinks(
+  query: string,
+  category: SearchCategory | null,
+  page: SearchPage | null,
+) {
+  if (!category || !page) return { previous: '', next: '' };
+  return {
+    previous:
+      page.number > 1
+        ? publicSearchPageHref(query, category, page.number - 1, page.version)
+        : '',
+    next: page.hasNext
+      ? publicSearchPageHref(query, category, page.number + 1, page.version)
+      : '',
+  };
+}
 
 export function emptySearchResults(): SearchResults {
   return { place: [], collection: [], tag: [], photo: [] };

@@ -4,16 +4,20 @@ import {
   findPublicSearch,
   normalizeSearch,
   searchNameGroups,
+  searchPageSize,
   searchQueryLimit,
   searchResultLimit,
   type PublicSearchEntry,
   type SearchCategory,
   type SearchLexicon,
-  type SearchResults,
+  type SearchPage,
+  type SearchPageRequest,
 } from './search.ts';
 
 const lexiconSize = 192 * 1024;
 const pageSize = 1500;
+
+class SearchReleaseChanged extends Error {}
 
 interface SearchRow {
   kind: PublicSearchEntry['kind'];
@@ -98,49 +102,78 @@ export async function readSearchLexicon(
   return { version: page.version, entries: [], complete: false };
 }
 
-async function addEditorialMatches(
+async function readEditorialMatches(
   db: CatalogueDatabase,
   query: string,
-  matches: SearchResults,
   {
     version,
     category,
     limit,
-  }: { version: number; category: SearchCategory | null; limit: number },
+    offset = 0,
+    collectionIds,
+    excludeCollections = false,
+  }: {
+    version: number;
+    category: SearchCategory | null;
+    limit: number;
+    offset?: number;
+    collectionIds?: string[];
+    excludeCollections?: boolean;
+  },
 ) {
+  const matches = emptySearchResults();
   const terms = query
     .normalize('NFC')
     .match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu);
-  if (!terms) return;
+  if (!terms) return matches;
   // Quote each word and bind the MATCH expression. Punctuation and FTS
   // operators in visitor input cannot change the query's meaning.
-  const expression = terms.map((term) => `"${term}"*`).join(' AND ');
+  const quoted = terms.map((term) => `"${term}"`);
+  const prefixExpression = quoted.map((term) => `${term}*`).join(' AND ');
+  const phraseExpression = `"${terms.join(' ')}"`;
+  const wordExpression = quoted.join(' AND ');
   const { results } = await db
     .prepare(
-      `WITH photo_matches AS (
+      `WITH phrase_hits AS MATERIALIZED (
+        SELECT rowid FROM catalogue_editorial_search WHERE catalogue_editorial_search MATCH ?7
+      ), word_hits AS MATERIALIZED (
+        SELECT rowid FROM catalogue_editorial_search WHERE ?7<>?8 AND catalogue_editorial_search MATCH ?8
+      ), photo_matches AS (
         SELECT d.kind,d.entity_id,s.title,s.rank,s.rowid,NULL AS photo_count,
+          CASE WHEN s.rowid IN phrase_hits THEN 0 WHEN s.rowid IN word_hits THEN 1 ELSE 2 END AS preference,
           snippet(catalogue_editorial_search, 0, '', '', '…', 16) AS excerpt
         FROM catalogue_editorial_search s
         JOIN catalogue_editorial_search_documents d ON d.id=s.rowid
         WHERE (?3 IS NULL OR ?3='photo') AND catalogue_editorial_search MATCH ?1 AND d.kind='photo'
-        ORDER BY s.rank,s.rowid LIMIT ?2
+        ORDER BY preference,s.rank,s.rowid LIMIT ?2 OFFSET ?4
       ), collection_matches AS (
         SELECT d.kind,d.entity_id,s.title,s.rank,s.rowid,n.photo_count,
+          CASE WHEN s.rowid IN phrase_hits THEN 0 WHEN s.rowid IN word_hits THEN 1 ELSE 2 END AS preference,
           snippet(catalogue_editorial_search, 0, '', '', '…', 16) AS excerpt
         FROM catalogue_editorial_search s
         JOIN catalogue_editorial_search_documents d ON d.id=s.rowid
         JOIN catalogue_collection_counts n ON n.collection_id=d.entity_id
         WHERE (?3 IS NULL OR ?3='collection') AND catalogue_editorial_search MATCH ?1
           AND d.kind='collection' AND n.photo_count>0
-        ORDER BY s.rank,s.rowid LIMIT ?2
+          AND (?5 IS NULL OR (d.entity_id IN (SELECT value FROM json_each(?5)))=?6)
+        ORDER BY preference,s.rank,s.rowid LIMIT ?2 OFFSET ?4
       ), matches AS (
         SELECT * FROM photo_matches UNION ALL SELECT * FROM collection_matches
       )
       SELECT a.version,m.kind,m.entity_id,m.title,m.excerpt,m.photo_count
       FROM catalogue_active_release a LEFT JOIN matches m ON true
-      WHERE a.singleton=1 ORDER BY m.kind,m.rank,m.rowid`,
+      WHERE a.singleton=1 ORDER BY m.kind,m.preference,m.rank,m.rowid`,
     )
-    .bind(expression, limit, category)
+    .bind(
+      prefixExpression,
+      limit,
+      category,
+      offset,
+      collectionIds ? JSON.stringify(collectionIds) : null,
+      excludeCollections ? 0 : 1,
+      phraseExpression,
+      wordExpression,
+    )
     .all<{
       version: number;
       kind: 'photo' | 'collection' | null;
@@ -150,10 +183,7 @@ async function addEditorialMatches(
       photo_count: number | null;
     }>();
   if (results[0]?.version !== version)
-    throw new Error('Search release changed');
-  const collections = new Map(
-    matches.collection.map((item) => [item.id, item]),
-  );
+    throw new SearchReleaseChanged('Search release changed');
   for (const row of results) {
     if (!row.entity_id || !row.excerpt) continue;
     const id = row.entity_id;
@@ -167,17 +197,41 @@ async function addEditorialMatches(
         excerpt,
       });
     } else if (row.kind === 'collection' && row.title && row.photo_count) {
-      collections.set(id, {
+      matches.collection.push({
         kind: 'collection',
         id,
         name: row.title,
         count: row.photo_count,
-        ...collections.get(id),
         excerpt,
       });
     }
   }
-  matches.collection = [...collections.values()].slice(0, limit);
+  return matches;
+}
+
+async function readNamedMatches(
+  db: CatalogueDatabase,
+  query: string,
+  category: SearchCategory | null,
+  limit: number,
+  page: Awaited<ReturnType<typeof readSearchPage>>,
+) {
+  const version = page.version;
+  let results = findPublicSearch(page.entries, query, limit);
+  while (!page.complete) {
+    page = await readSearchPage(db, category, page.entries.at(-1));
+    if (page.version !== version)
+      throw new SearchReleaseChanged('Search release changed');
+    results = findPublicSearch(
+      [
+        ...searchNameGroups.flatMap(({ kind }) => results[kind]),
+        ...page.entries,
+      ],
+      query,
+      limit,
+    );
+  }
+  return results;
 }
 
 export async function readSearchResults(
@@ -188,22 +242,112 @@ export async function readSearchResults(
   const query = raw.slice(0, searchQueryLimit);
   if (!normalizeSearch(query)) return emptySearchResults();
   const limit = searchResultLimit(category);
-  let page = await readSearchPage(db, category);
-  const version = page.version;
-  let results = findPublicSearch(page.entries, query, limit);
-  while (!page.complete) {
-    page = await readSearchPage(db, category, page.entries.at(-1));
-    if (page.version !== version) throw new Error('Search release changed');
-    results = findPublicSearch(
-      [
-        ...searchNameGroups.flatMap(({ kind }) => results[kind]),
-        ...page.entries,
-      ],
-      query,
-      limit,
-    );
+  const page = await readSearchPage(db, category);
+  const results = await readNamedMatches(db, query, category, limit, page);
+  if (category === 'place' || category === 'tag') return results;
+
+  const editorial = await readEditorialMatches(db, query, {
+    version: page.version,
+    category,
+    limit,
+  });
+  const collections = new Map(
+    results.collection.map((item) => [item.id, item]),
+  );
+  for (const item of editorial.collection) {
+    collections.set(item.id, { ...item, ...collections.get(item.id) });
   }
-  if (category !== 'place' && category !== 'tag')
-    await addEditorialMatches(db, query, results, { version, category, limit });
+  results.collection = [...collections.values()].slice(0, limit);
+  results.photo = editorial.photo;
   return results;
+}
+
+export async function readCategorySearchPage(
+  db: CatalogueDatabase,
+  raw: string,
+  category: SearchCategory,
+  request: SearchPageRequest,
+): Promise<SearchPage> {
+  const query = raw.slice(0, searchQueryLimit);
+  const first = { number: 1, version: null };
+  try {
+    const page = await categoryWindow(db, query, category, request);
+    if (page.number === 1 || page.results[category].length) return page;
+  } catch (error) {
+    if (!(error instanceof SearchReleaseChanged)) throw error;
+  }
+  return categoryWindow(db, query, category, first);
+}
+
+async function categoryWindow(
+  db: CatalogueDatabase,
+  query: string,
+  category: SearchCategory,
+  request: SearchPageRequest,
+): Promise<SearchPage> {
+  const page = await readSearchPage(db, category);
+  const { version } = page;
+  const number = request.version === version ? request.number : 1;
+  const offset = (number - 1) * searchPageSize;
+  const limit = searchPageSize + 1;
+  const results = emptySearchResults();
+  if (!normalizeSearch(query))
+    return { results, number: 1, version, hasNext: false };
+
+  if (category === 'photo') {
+    const editorial = await readEditorialMatches(db, query, {
+      version,
+      category,
+      limit,
+      offset,
+    });
+    results.photo = editorial.photo;
+  } else {
+    const names = await readNamedMatches(
+      db,
+      query,
+      category,
+      offset + limit,
+      page,
+    );
+    const pageNames = names[category].slice(offset);
+    results[category] = pageNames;
+    if (category === 'collection') {
+      // Names sort first. A Notes hit for a named result supplies its excerpt
+      // without adding the collection again in the Notes portion of the list.
+      const [excerpts, notes] = await Promise.all([
+        pageNames.length &&
+          readEditorialMatches(db, query, {
+            version,
+            category,
+            limit: pageNames.length,
+            collectionIds: pageNames.map(({ id }) => id),
+          }),
+        pageNames.length < limit &&
+          readEditorialMatches(db, query, {
+            version,
+            category,
+            limit: limit - pageNames.length,
+            offset: Math.max(0, offset - names.collection.length),
+            collectionIds: names.collection.map(({ id }) => id),
+            excludeCollections: true,
+          }),
+      ]);
+      const byId = new Map(
+        (excerpts ? excerpts.collection : []).map(({ id, excerpt }) => [
+          id,
+          excerpt,
+        ]),
+      );
+      results.collection = pageNames.map((item) => ({
+        ...item,
+        excerpt: byId.get(item.id),
+      }));
+      if (notes) results.collection.push(...notes.collection);
+    }
+  }
+
+  const hasNext = results[category].length > searchPageSize;
+  if (hasNext) results[category].pop();
+  return { results, number, version, hasNext };
 }

@@ -6,12 +6,18 @@ import PublicSearch from '../components/PublicSearch.astro';
 import { MAX_FILTER_TAGS } from '../discovery/contracts.ts';
 import { noIndex } from '../discovery/page-metadata.ts';
 import { browseId } from '../discovery/published.ts';
-import { readSearchResults } from '../discovery/search-catalogue.ts';
+import {
+  readCategorySearchPage,
+  readSearchResults,
+} from '../discovery/search-catalogue.ts';
 import {
   emptySearchResults,
   normalizeSearch,
+  publicSearchPageHref,
   readSearchCategory,
+  readSearchPageRequest,
   searchQueryLimit,
+  type SearchPage,
 } from '../discovery/search.ts';
 import { browseFailure, publicFlowPage } from '../flow/public-page.ts';
 import { scopePath } from '../flow/view.ts';
@@ -20,6 +26,7 @@ const raw = Astro.url.searchParams.get('tags');
 let page:
   Exclude<Awaited<ReturnType<typeof publicFlowPage>>, Response> | undefined;
 let results = emptySearchResults();
+let searchPage: SearchPage | null = null;
 let unavailable = false;
 const category = readSearchCategory(Astro.url.searchParams.get('type'));
 const query = (Astro.url.searchParams.get('q') ?? '').slice(
@@ -32,9 +39,27 @@ if (raw === null) {
   Astro.response.headers.set('X-Robots-Tag', noIndex);
   if (normalizeSearch(query)) {
     try {
-      if (env.CATALOGUE && env.DRAFT_PHOTOS)
-        results = await readSearchResults(env.CATALOGUE, query, category);
-      else unavailable = true;
+      if (env.CATALOGUE && env.DRAFT_PHOTOS) {
+        if (category) {
+          searchPage = await readCategorySearchPage(
+            env.CATALOGUE,
+            query,
+            category,
+            readSearchPageRequest(Astro.url.searchParams),
+          );
+          if (Astro.url.searchParams.has('page') && searchPage.number === 1) {
+            const redirect = Astro.redirect(
+              publicSearchPageHref(query, category),
+              302,
+            );
+            redirect.headers.set('Cache-Control', 'no-store');
+            return redirect;
+          }
+          results = searchPage.results;
+        } else {
+          results = await readSearchResults(env.CATALOGUE, query);
+        }
+      } else unavailable = true;
     } catch {
       unavailable = true;
     }
@@ -65,5 +90,5 @@ if (raw === null) {
 {page ? (
   <PublishedFlow {page} />
 ) : (
-  <PublicSearch {query} {category} {results} {unavailable} />
+  <PublicSearch {query} {category} {results} {searchPage} {unavailable} />
 )}

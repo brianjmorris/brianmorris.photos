@@ -5,8 +5,10 @@ import {
   publicSearchDetail,
   publicSearchHref,
   searchGroups,
+  searchPageLinks,
   searchQueryLimit,
   type SearchCategory,
+  type SearchPage,
   type SearchResults,
 } from '../discovery/search.ts';
 
@@ -14,12 +16,14 @@ interface Props {
   query: string;
   category: SearchCategory | null;
   results: SearchResults;
+  searchPage: SearchPage | null;
   unavailable: boolean;
 }
 
-const { query, category, results, unavailable } = Astro.props;
+const { query, category, results, searchPage, unavailable } = Astro.props;
 const count = Object.values(results).flat().length;
 const searched = !!normalizeSearch(query);
+const { previous, next } = searchPageLinks(query, category, searchPage);
 ---
 
 <BaseLayout
@@ -90,6 +94,20 @@ const searched = !!normalizeSearch(query);
         </section>
       ))}
     </div>
+    <nav
+      class="search-pagination"
+      aria-label="Search result pages"
+      data-search-pagination
+      hidden={!previous && !next}
+    >
+      <a data-search-previous href={previous || undefined} hidden={!previous}>
+        Previous
+      </a>
+      <span data-search-page-number>Page {searchPage?.number ?? 1}</span>
+      <a data-search-next href={next || undefined} hidden={!next}>
+        Next
+      </a>
+    </nav>
   </div>
 </BaseLayout>
 
@@ -223,5 +241,20 @@ const searched = !!normalizeSearch(query);
 
   .search-results :global(small) {
     color: var(--muted);
+  }
+
+  .search-pagination:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    align-items: center;
+    margin-top: 1rem;
+  }
+
+  .search-pagination a:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--accent);
   }
 </style>

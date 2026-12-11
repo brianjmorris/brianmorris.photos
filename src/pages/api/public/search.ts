@@ -2,8 +2,12 @@ import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
 import { publicationHeaders } from '../../../catalogue/live-photos.ts';
 import { noIndex } from '../../../discovery/page-metadata.ts';
-import { readSearchCategory } from '../../../discovery/search.ts';
 import {
+  readSearchCategory,
+  readSearchPageRequest,
+} from '../../../discovery/search.ts';
+import {
+  readCategorySearchPage,
   readSearchLexicon,
   readSearchResults,
 } from '../../../discovery/search-catalogue.ts';
@@ -17,7 +21,14 @@ export const GET: APIRoute = async ({ url }) => {
       const payload =
         query === null
           ? await readSearchLexicon(env.CATALOGUE)
-          : await readSearchResults(env.CATALOGUE, query, category);
+          : category && url.searchParams.has('page')
+            ? await readCategorySearchPage(
+                env.CATALOGUE,
+                query,
+                category,
+                readSearchPageRequest(url.searchParams),
+              )
+            : await readSearchResults(env.CATALOGUE, query, category);
       return Response.json(payload, { headers });
     }
   } catch {
