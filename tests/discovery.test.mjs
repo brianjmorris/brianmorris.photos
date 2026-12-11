@@ -102,8 +102,20 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     await applyLocalMigrations(db, '0013_photo_publication.sql');
     const fixture = await seedCatalogue(db, 1000, { dense: true });
     const [legacy, ...active] = fixture.expected;
-    await attachBrowseFixtures(db, active);
-    await applyLocalMigrations(db);
+    await attachBrowseFixtures(
+      db,
+      active.map((photo, index) =>
+        index < 2
+          ? {
+              ...photo,
+              metadata: {
+                caption: index === 0 ? 'Québec blue heron' : 'Amber kestrel',
+              },
+            }
+          : photo,
+      ),
+    );
+    await applyLocalMigrations(db, '0022_gallery_metadata_drafts.sql');
     const scoped = { kind: 'tag', id: fixture.tags[0].id };
     const old = await readPublishedBrowse(db, scoped);
     const expected = (photos) => photos.map(({ id }) => id);
@@ -163,7 +175,7 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     const editorial = await save.createDraft({
       tagIds: ids,
       name: 'Published selection',
-      notes: 'Approved collection notes',
+      notes: 'Approved collection notes for Published selection',
       featuredOrder: null,
       coverPhotoId: null,
     });
@@ -171,9 +183,52 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
       .prepare('INSERT INTO published_collections VALUES (?,?)')
       .bind(editorial.collectionId, editorial.revision)
       .run();
+    await applyLocalMigrations(db);
+    const [captionMatch] = (await readSearchResults(db, 'queb her')).photo;
+    assert.equal(captionMatch.id, active[0].id);
+    assert.equal(captionMatch.excerpt, 'Québec blue heron');
+    assert.equal(publicSearchHref(captionMatch), `/photos/${active[0].id}`);
+    assert.deepEqual(
+      (await readSearchResults(db, 'queb OR kestrel')).photo,
+      [],
+    );
+    assert.deepEqual((await readSearchResults(db, 'do-not-project')).photo, []);
+    assert.equal(
+      (await readSearchResults(db, 'published caption')).photo.length,
+      5,
+    );
+    const photographs = await readSearchResults(db, 'published', 'photo');
+    assert.equal(photographs.photo.length, 20);
+    assert.deepEqual(photographs.collection, []);
+    const [notesMatch] = (await readSearchResults(db, 'approved coll'))
+      .collection;
+    assert.equal(notesMatch.id, editorial.collectionId);
+    assert.equal(notesMatch.count, matches.length);
+    assert.equal(notesMatch.excerpt, editorial.notes);
+    assert.equal(
+      publicSearchHref(notesMatch),
+      `/collections/${editorial.collectionId}`,
+    );
+    const byNameAndNotes = (await readSearchResults(db, 'published sel'))
+      .collection;
+    assert.deepEqual(
+      byNameAndNotes.map(({ id }) => id),
+      [editorial.collectionId],
+    );
+    assert.equal(byNameAndNotes[0].excerpt, editorial.notes);
+    const collectionsOnly = await readSearchResults(
+      db,
+      'published',
+      'collection',
+    );
+    assert.deepEqual(
+      collectionsOnly.collection.map(({ id }) => id),
+      [editorial.collectionId],
+    );
+    assert.deepEqual(collectionsOnly.photo, []);
     const recognized = await readPublishedBrowse(db, combination);
     assert.equal(recognized.view.name, 'Published selection');
-    assert.equal(recognized.view.notes, 'Approved collection notes');
+    assert.equal(recognized.view.notes, editorial.notes);
     assert.deepEqual(recognized.items, intersection.items);
     assert.equal(recognized.nextCursor, intersection.nextCursor);
     const selected = recognized.photos[0].id;
@@ -190,6 +245,24 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.deepEqual(await readRelatedCollections(db, selected, 1, ids), []);
     assert.equal(await readRelatedCollections(db, selected, 10000), null);
     assert.deepEqual(await readRelatedCollections(db, legacy.id, 1), []);
+
+    const otherEditorial = await save.createDraft({
+      tagIds: fixture.tags.slice(0, 2).map(({ id }) => id),
+      name: 'Northern coast',
+      notes: 'Extra references for the Published selection',
+      featuredOrder: null,
+      coverPhotoId: null,
+    });
+    await db
+      .prepare('INSERT INTO published_collections VALUES (?,?)')
+      .bind(otherEditorial.collectionId, otherEditorial.revision)
+      .run();
+    assert.deepEqual(
+      (await readSearchResults(db, 'published sel')).collection.map(
+        ({ id }) => id,
+      ),
+      [editorial.collectionId, otherEditorial.collectionId],
+    );
 
     await db
       .prepare('INSERT INTO tag_public_aliases VALUES (?,1,?,?)')
@@ -224,6 +297,39 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
       search('saint pierre'),
     );
     assert.equal(search('fixture').tag.length, 5);
+    const tagsOnly = await readSearchResults(db, 'fixture', 'tag');
+    assert.equal(tagsOnly.tag.length, 20);
+    assert.deepEqual(tagsOnly.photo, []);
+    const editedNotes = await save.saveDraft(
+      editorial.collectionId,
+      editorial.revision,
+      {
+        ...editorial,
+        notes: 'Fresh alpine context',
+      },
+    );
+    assert.deepEqual(
+      (await readSearchResults(db, 'alpine context')).collection,
+      [],
+    );
+    assert.equal(
+      (await readSearchResults(db, 'approved coll')).collection[0].excerpt,
+      editorial.notes,
+    );
+    await db
+      .prepare(
+        'UPDATE published_collections SET collection_revision=? WHERE collection_id=?',
+      )
+      .bind(editedNotes.revision, editorial.collectionId)
+      .run();
+    assert.deepEqual(
+      (await readSearchResults(db, 'approved coll')).collection,
+      [],
+    );
+    assert.equal(
+      (await readSearchResults(db, 'alpine context')).collection[0].excerpt,
+      editedNotes.notes,
+    );
     context.diagnostic(
       'Search lexicon gzip bytes on the 1,000-photo fixture: ' +
         gzipSync(JSON.stringify(lexicon)).length,
@@ -316,7 +422,8 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
         .prepare(
           `INSERT INTO catalogue_photo_release_jobs VALUES (
         10001,?,'publish',printf('%064d',0),
-        (SELECT json_set(j.plan_json,'$.snapshot.metadata.city','New place')
+        (SELECT json_set(j.plan_json,'$.snapshot.metadata.city','New place',
+          '$.snapshot.metadata.caption','Silver osprey')
          FROM catalogue_photo_release_jobs j JOIN catalogue_live_photos l ON l.version=j.version WHERE l.photo_id=?)
       )`,
         )
@@ -344,6 +451,12 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
     assert.equal(refreshed.photos[0].places[0].name, 'New place');
     assert.match(refreshed.photos[0].thumbnail.src, /\/image\/10001\//);
     assert.equal((await readSearchLexicon(db)).version, 10001);
+    assert.deepEqual((await readSearchResults(db, 'queb her')).photo, []);
+    assert.deepEqual((await readSearchResults(db, 'amber kestrel')).photo, []);
+    assert.deepEqual(
+      (await readSearchResults(db, 'silv osp')).photo.map(({ id }) => id),
+      [active[1].id],
+    );
     assert.equal(
       (await readSearchResults(db, 'new place')).place[0].name,
       'New place',
@@ -370,7 +483,13 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
       .bind(editorial.collectionId)
       .run();
     assert.deepEqual(
-      (await readSearchResults(db, 'published sel')).collection,
+      (await readSearchResults(db, 'published sel')).collection.map(
+        ({ id }) => id,
+      ),
+      [otherEditorial.collectionId],
+    );
+    assert.deepEqual(
+      (await readSearchResults(db, 'alpine context')).collection,
       [],
     );
 

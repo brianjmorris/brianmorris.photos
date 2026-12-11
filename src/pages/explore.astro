@@ -10,6 +10,7 @@ import { readSearchResults } from '../discovery/search-catalogue.ts';
 import {
   emptySearchResults,
   normalizeSearch,
+  readSearchCategory,
   searchQueryLimit,
 } from '../discovery/search.ts';
 import { browseFailure, publicFlowPage } from '../flow/public-page.ts';
@@ -20,6 +21,7 @@ let page:
   Exclude<Awaited<ReturnType<typeof publicFlowPage>>, Response> | undefined;
 let results = emptySearchResults();
 let unavailable = false;
+const category = readSearchCategory(Astro.url.searchParams.get('type'));
 const query = (Astro.url.searchParams.get('q') ?? '').slice(
   0,
   searchQueryLimit,
@@ -31,7 +33,7 @@ if (raw === null) {
   if (normalizeSearch(query)) {
     try {
       if (env.CATALOGUE && env.DRAFT_PHOTOS)
-        results = await readSearchResults(env.CATALOGUE, query);
+        results = await readSearchResults(env.CATALOGUE, query, category);
       else unavailable = true;
     } catch {
       unavailable = true;
@@ -63,5 +65,5 @@ if (raw === null) {
 {page ? (
   <PublishedFlow {page} />
 ) : (
-  <PublicSearch {query} {results} {unavailable} />
+  <PublicSearch {query} {category} {results} {unavailable} />
 )}

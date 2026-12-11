@@ -1,14 +1,29 @@
+import { photoPublicationPath } from '../catalogue/live-photos.ts';
 import { scopePath } from '../flow/view.ts';
 
 export const searchQueryLimit = 120;
-const resultsPerGroup = 5;
-export const searchGroups = [
+const searchResultsPerGroup = 5;
+const searchResultsPerCategory = 20;
+export const searchNameGroups = [
   { kind: 'place', label: 'Places' },
   { kind: 'collection', label: 'Collections' },
   { kind: 'tag', label: 'Tags' },
 ] as const;
+export const searchGroups = [
+  ...searchNameGroups,
+  { kind: 'photo', label: 'Photographs' },
+] as const;
 
-type SearchKind = (typeof searchGroups)[number]['kind'];
+type SearchKind = (typeof searchNameGroups)[number]['kind'];
+export type SearchCategory = (typeof searchGroups)[number]['kind'];
+
+export function readSearchCategory(value: string | null) {
+  return searchGroups.find(({ kind }) => kind === value)?.kind ?? null;
+}
+
+export function searchResultLimit(category: SearchCategory | null) {
+  return category ? searchResultsPerCategory : searchResultsPerGroup;
+}
 
 export interface PublicSearchEntry {
   kind: SearchKind;
@@ -25,14 +40,25 @@ export interface SearchLexicon {
   complete: boolean;
 }
 
-export interface SearchResult extends PublicSearchEntry {
+interface NameSearchResult extends PublicSearchEntry {
   matchedAlias?: string;
+  excerpt?: string;
 }
 
-export type SearchResults = Record<SearchKind, SearchResult[]>;
+export interface PhotoSearchResult {
+  kind: 'photo';
+  id: string;
+  name: string;
+  excerpt: string;
+}
+
+export type SearchResult = NameSearchResult | PhotoSearchResult;
+export type SearchResults = Record<SearchKind, NameSearchResult[]> & {
+  photo: PhotoSearchResult[];
+};
 
 export function emptySearchResults(): SearchResults {
-  return { place: [], collection: [], tag: [] };
+  return { place: [], collection: [], tag: [], photo: [] };
 }
 
 export function normalizeSearch(value: string) {
@@ -65,6 +91,7 @@ const compareNames = new Intl.Collator('en', {
 export function findPublicSearch(
   entries: readonly PublicSearchEntry[],
   raw: string,
+  limit = searchResultsPerGroup,
 ): SearchResults {
   const results = emptySearchResults();
   const query = normalizeSearch(raw.slice(0, searchQueryLimit));
@@ -101,23 +128,27 @@ export function findPublicSearch(
       (a.entry.id < b.entry.id ? -1 : Number(a.entry.id !== b.entry.id)),
   );
   for (const { entry, matchedAlias } of matches) {
-    if (results[entry.kind].length < resultsPerGroup) {
+    if (results[entry.kind].length < limit) {
       results[entry.kind].push({ ...entry, matchedAlias });
     }
   }
   return results;
 }
 
-export function publicSearchHref({ kind, id }: PublicSearchEntry) {
+export function publicSearchHref({ kind, id }: SearchResult) {
+  if (kind === 'photo') return photoPublicationPath(id);
   return kind === 'collection' ? `/collections/${id}` : scopePath({ kind, id });
 }
 
-export function publicSearchDetail({
-  context,
-  matchedAlias,
-  count,
-}: SearchResult) {
-  return [context, matchedAlias, `${count} ${count === 1 ? 'photo' : 'photos'}`]
+export function publicSearchDetail(result: SearchResult) {
+  if (result.kind === 'photo') return result.excerpt;
+  const { context, matchedAlias, count, excerpt } = result;
+  return [
+    context,
+    matchedAlias,
+    `${count} ${count === 1 ? 'photo' : 'photos'}`,
+    excerpt,
+  ]
     .filter(Boolean)
     .join(' · ');
 }
