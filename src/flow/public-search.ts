@@ -5,7 +5,9 @@ import {
   publicSearchHref,
   readSearchCategory,
   searchGroups,
+  searchPageLinks,
   type SearchCategory,
+  type SearchPage,
   type SearchResult,
   type SearchResults,
 } from '../discovery/search.ts';
@@ -19,6 +21,17 @@ if (root) {
   )!;
   const status = root.querySelector<HTMLElement>('[data-search-status]')!;
   const results = root.querySelector<HTMLElement>('[data-search-results]')!;
+  const pagination = root.querySelector<HTMLElement>(
+    '[data-search-pagination]',
+  )!;
+  const previousLink = pagination.querySelector<HTMLAnchorElement>(
+    '[data-search-previous]',
+  )!;
+  const nextLink =
+    pagination.querySelector<HTMLAnchorElement>('[data-search-next]')!;
+  const pageNumber = pagination.querySelector<HTMLElement>(
+    '[data-search-page-number]',
+  )!;
   let active: AbortController | undefined;
   const groups = searchGroups.map(({ kind }) => ({
     kind,
@@ -51,8 +64,28 @@ if (root) {
     else url.searchParams.delete('q');
     if (category) url.searchParams.set('type', category);
     else url.searchParams.delete('type');
+    url.searchParams.delete('page');
+    url.searchParams.delete('v');
     if (url.href !== window.location.href)
       history.replaceState(history.state, '', url);
+  }
+
+  function renderPagination(
+    query: string,
+    category: SearchCategory | null,
+    page: SearchPage | null,
+  ) {
+    const { previous, next } = searchPageLinks(query, category, page);
+    for (const [link, href] of [
+      [previousLink, previous],
+      [nextLink, next],
+    ] as const) {
+      if (href) link.href = href;
+      else link.removeAttribute('href');
+      link.hidden = !href;
+    }
+    pageNumber.textContent = `Page ${page?.number ?? 1}`;
+    pagination.hidden = !previous && !next;
   }
 
   async function update(
@@ -64,12 +97,18 @@ if (root) {
       await new Promise((resolve) => window.setTimeout(resolve, 140));
       if (signal.aborted) return;
       const params = new URLSearchParams({ q: query });
-      if (category) params.set('type', category);
+      if (category) {
+        params.set('type', category);
+        params.set('page', '1');
+      }
       const response = await fetch('/api/public/search?' + params, { signal });
       if (!response.ok) throw new Error('Search unavailable');
-      const matches = (await response.json()) as SearchResults;
+      const payload = await response.json();
       if (signal.aborted) return;
+      const page = category ? (payload as SearchPage) : null;
+      const matches = page?.results ?? (payload as SearchResults);
       render(matches);
+      renderPagination(query, category, page);
       remember(query, category);
       const count = Object.values(matches).flat().length;
       status.textContent = count
@@ -84,6 +123,7 @@ if (root) {
 
   function search() {
     active?.abort();
+    pagination.hidden = true;
     const query = input.value;
     const category = readSearchCategory(categoryInput.value);
     if (!normalizeSearch(query)) {
@@ -105,7 +145,9 @@ if (root) {
   window.addEventListener('pageshow', (event) => {
     if (!event.persisted) return;
     // Reload the release after returning from a photo via browser history.
-    search();
+    if (new URL(window.location.href).searchParams.has('page'))
+      window.location.reload();
+    else search();
   });
 
   input.addEventListener('keydown', (event) => {

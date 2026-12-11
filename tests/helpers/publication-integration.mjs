@@ -951,6 +951,21 @@ export async function verifyPhotoPublication(
   const searchHtml = await searchPage.text();
   assert.match(searchHtml, /Reviewed gallery caption/);
   assert.match(searchHtml, /<option\b[^>]*\bvalue="photo"[^>]*\sselected\b/);
+  const staleSearchPage = await publicGet(
+    '/explore?q=reviewed+gallery&type=photo&page=2&v=999999',
+    { redirect: 'manual' },
+  );
+  assert.equal(staleSearchPage.status, 302);
+  assert.equal(
+    staleSearchPage.headers.get('location'),
+    '/explore?q=reviewed+gallery&type=photo',
+  );
+  const pagedSearch = await publicGet(`${gallerySearchPath}&type=photo&page=1`);
+  assert.equal(pagedSearch.status, 200);
+  const photoPage = await pagedSearch.json();
+  assert.equal(photoPage.number, 1);
+  assert.equal(photoPage.hasNext, false);
+  assert.equal(photoPage.results.photo[0].id, ingest.photoId);
   const replacementPublic = publicationAssetPath(
     ingest.photoId,
     nextRelease.version,
