@@ -109,6 +109,85 @@ test('checks colour metadata through the first JPEG scan in Manage Photos', asyn
     /HDR gain map/,
   );
 });
+
+test('accepts indexed camera thumbnails while rejecting gain maps and invalid indexes', async () => {
+  const frame = header(800, 600);
+  const scan = Buffer.from([0xff, 0xda, 0, 2, 42, 0xff, 0xd9]);
+  const thumbnail = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const app = (marker, payload) => {
+    const segment = Buffer.alloc(payload.length + 4);
+    segment.set([0xff, marker]);
+    segment.writeUInt16BE(payload.length + 2, 2);
+    segment.set(payload, 4);
+    return segment;
+  };
+  const fixture = ({ thumbnailType = 0x010002, xmp, little = true } = {}) => {
+    const mpf = Buffer.alloc(74);
+    mpf.write('MPF\0');
+    mpf.write(little ? 'II' : 'MM', 4);
+    const view = new DataView(mpf.buffer, mpf.byteOffset + 4, mpf.length - 4);
+    const short = (offset, value) => view.setUint16(offset, value, little);
+    const long = (offset, value) => view.setUint32(offset, value, little);
+    short(2, 42);
+    long(4, 8);
+    short(8, 2);
+    short(10, 0xb001);
+    short(12, 4);
+    long(14, 1);
+    long(18, 2);
+    short(22, 0xb002);
+    short(24, 7);
+    long(26, 32);
+    long(30, 38);
+    const padding = Buffer.alloc(3);
+    const metadata = xmp ? app(0xe1, Buffer.from(xmp)) : Buffer.alloc(0);
+    const primarySize =
+      frame.length + mpf.length + 4 + metadata.length + scan.length;
+    const thumbnailOffset = primarySize + padding.length;
+    long(38, 0xa0030000);
+    long(42, primarySize - 1); // Some cameras underreport the primary size.
+    long(54, 0x40000000 | thumbnailType);
+    long(58, thumbnail.length);
+    long(62, thumbnailOffset - frame.length - 8);
+    return {
+      thumbnailOffset,
+      jpeg: new Blob([
+        frame,
+        app(0xe2, mpf),
+        metadata,
+        scan,
+        padding,
+        thumbnail,
+      ]),
+    };
+  };
+  for (const little of [true, false]) {
+    const { jpeg, thumbnailOffset } = fixture({ little });
+    assert.equal(
+      (await inspectImportJpeg(jpeg)).thumbnailOffset,
+      thumbnailOffset,
+    );
+    assert.equal(
+      (await inspectImportJpeg(jpeg.slice(0, thumbnailOffset), jpeg.size))
+        .thumbnailOffset,
+      thumbnailOffset,
+    );
+    await assert.rejects(inspectImportJpeg(jpeg.slice(0, -1)), /HDR gain map/);
+  }
+  await assert.rejects(
+    inspectImportJpeg(fixture({ thumbnailType: 0x050000 }).jpeg),
+    /HDR gain map/,
+  );
+  await assert.rejects(
+    inspectImportJpeg(
+      fixture({
+        xmp: 'http://ns.adobe.com/xap/1.0/\0<x xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"/>',
+      }).jpeg,
+    ),
+    /HDR gain map/,
+  );
+});
+
 test('accepts bounded baseline and progressive frame headers', async () => {
   for (const marker of [192, 194])
     assert.deepEqual(

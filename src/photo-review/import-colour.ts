@@ -8,6 +8,8 @@ const profiles = new Map<string, 'display-p3' | 'srgb'>([
     'display-p3',
   ],
   ['c56e1685d888f5edb92fe07f2750f387f8fe8e91b32ff8fb0b56bfbbb9458353', 'srgb'],
+  // sRGB IEC61966-2.1 v2.1, used by Windows and older Lightroom exports.
+  ['2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e', 'srgb'],
 ]);
 
 export async function profileFingerprint(icc: Uint8Array<ArrayBuffer>) {

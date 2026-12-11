@@ -176,23 +176,121 @@ function readExifColour(view: DataView, offset: number, little: boolean) {
   }
 }
 
+// CIPA MPF indexes the primary JPEG separately from camera thumbnails and
+// gain maps. Only accept a baseline primary plus one indexed JPEG thumbnail.
+function readMpfThumbnail(
+  view: DataView,
+  imageBytes: number,
+  headerEnd: number,
+) {
+  if (view.byteLength < 14) return null;
+  const order = view.getUint16(0);
+  const little = order === 0x4949;
+  if ((!little && order !== 0x4d4d) || view.getUint16(2, little) !== 42)
+    return null;
+  const directory = view.getUint32(4, little);
+  const count = directoryCount(view, directory, little);
+  if (count === null) return null;
+  let images: number | undefined;
+  let entries: number | undefined;
+  for (let index = 0; index < count; index++) {
+    const entry = directory + 2 + 12 * index;
+    const tag = view.getUint16(entry, little);
+    const type = view.getUint16(entry + 2, little);
+    const size = view.getUint32(entry + 4, little);
+    if (tag === 0xb001) {
+      if (images !== undefined || type !== 4 || size !== 1) return null;
+      images = view.getUint32(entry + 8, little);
+    } else if (tag === 0xb002) {
+      if (entries !== undefined || type !== 7 || size !== 32) return null;
+      entries = view.getUint32(entry + 8, little);
+    }
+  }
+  if (
+    images !== 2 ||
+    entries === undefined ||
+    entries < directory + 2 + count * 12 + 4 ||
+    entries + 32 > view.byteLength
+  )
+    return null;
+  const primaryType = view.getUint32(entries, little) & 0x1fffffff;
+  const primarySize = view.getUint32(entries + 4, little);
+  const primaryOffset = view.getUint32(entries + 8, little);
+  const thumbnailType = view.getUint32(entries + 16, little) & 0x3fffffff;
+  const thumbnailSize = view.getUint32(entries + 20, little);
+  const thumbnailOffset =
+    view.byteOffset + view.getUint32(entries + 24, little);
+  if (
+    primaryType !== 0x030000 ||
+    primaryOffset !== 0 ||
+    primarySize <= headerEnd ||
+    (thumbnailType !== 0x010001 && thumbnailType !== 0x010002) ||
+    thumbnailSize < 4 ||
+    thumbnailOffset < primarySize ||
+    thumbnailOffset + thumbnailSize !== imageBytes
+  )
+    return null;
+  return thumbnailOffset;
+}
+
+const unsupportedExtraImage =
+  'This JPEG has an unsupported additional image or HDR gain map.';
+
+function hasGainMapMetadata(marker: number, payload: Uint8Array) {
+  if (marker !== 225 && marker !== 226) return false;
+  const text = new TextDecoder();
+  const prefix = text.decode(payload.subarray(0, 36));
+  if (marker === 226) return prefix.startsWith('urn:iso:std:iso:ts:21496:-1');
+  if (!prefix.startsWith('http://ns.adobe.com/x')) return false;
+  const xmp = text.decode(payload);
+  return (
+    xmp.includes('http://ns.adobe.com/hdr-gain-map/') ||
+    (xmp.includes('http://ns.google.com/photos/1.0/container/') &&
+      /:Semantic\s*(?:=\s*["']|>\s*)GainMap\b/.test(xmp))
+  );
+}
+
 // Read only a bounded header before invoking the browser's allocating decoder.
 // This is a resource guard, not a replacement for decoding/validating the file.
 export async function inspectJpeg(blob: Blob) {
-  const { icc: _icc, ...frame } = await inspectJpegHeader(blob, false);
+  const {
+    icc: _icc,
+    thumbnailOffset: _thumbnail,
+    ...frame
+  } = await inspectJpegHeader(blob, false);
   return frame;
 }
 
-export async function inspectImportJpeg(blob: Blob) {
-  const frame = await inspectJpegHeader(blob, true);
+export async function inspectImportJpeg(blob: Blob, imageBytes = blob.size) {
+  const frame = await inspectJpegHeader(blob, true, imageBytes);
+  if (frame.thumbnailOffset !== undefined && blob.size === imageBytes) {
+    const marker = async (offset: number) =>
+      new DataView(
+        await blob.slice(offset, offset + 2).arrayBuffer(),
+      ).getUint16(0);
+    if (
+      (await marker(frame.thumbnailOffset)) !== 0xffd8 ||
+      (await marker(imageBytes - 2)) !== 0xffd9
+    )
+      throw new Error(unsupportedExtraImage);
+  }
   const colour = frame.icc
     ? await qualifiedColourProfile(frame.icc)
     : { colorSpace: 'srgb' as const, profileSha256: null };
   return { ...frame, ...colour };
 }
 
-async function inspectJpegHeader(blob: Blob, checkColour: boolean) {
-  if (!(blob instanceof Blob) || blob.size > INPUT_LIMITS.bytes)
+async function inspectJpegHeader(
+  blob: Blob,
+  checkColour: boolean,
+  imageBytes = blob.size,
+) {
+  if (
+    !(blob instanceof Blob) ||
+    !Number.isSafeInteger(imageBytes) ||
+    imageBytes < blob.size ||
+    imageBytes > INPUT_LIMITS.bytes
+  )
     throw new Error('JPEG exceeds 40 MiB input limit');
   const bytes = new Uint8Array(
     await blob.slice(0, INPUT_LIMITS.headerBytes).arrayBuffer(),
@@ -210,6 +308,7 @@ async function inspectJpegHeader(blob: Blob, checkColour: boolean) {
   const iccParts: Uint8Array[] = [];
   let frame: { width: number; height: number; channels: number } | undefined;
   let unverifiedExifColour = false;
+  let thumbnailOffset: number | undefined;
   while (at < bytes.length) {
     if (bytes[at++] !== 255) throw new Error('Malformed JPEG marker');
     while (bytes[at] === 255) at++;
@@ -221,12 +320,15 @@ async function inspectJpegHeader(blob: Blob, checkColour: boolean) {
         throw new Error(
           'This JPEG names a colour space but is missing a qualified ICC profile.',
         );
+      if (thumbnailOffset !== undefined && thumbnailOffset <= at)
+        throw new Error(unsupportedExtraImage);
       return {
         ...frame,
         orientation,
         capture,
         gps,
         icc: iccSeen ? joinProfile(iccParts) : null,
+        thumbnailOffset,
       };
     }
     if ([0, 216, 217, 218].includes(marker))
@@ -237,13 +339,24 @@ async function inspectJpegHeader(blob: Blob, checkColour: boolean) {
       throw new Error('Truncated or excessive JPEG header');
     if (
       checkColour &&
+      hasGainMapMetadata(marker, bytes.subarray(at + 2, at + length))
+    )
+      throw new Error(unsupportedExtraImage);
+    if (
+      checkColour &&
       marker === 226 &&
       length >= 6 &&
       String.fromCharCode(...bytes.subarray(at + 2, at + 6)) === 'MPF\0'
-    )
-      throw new Error(
-        'This JPEG has an additional image or HDR gain map. Its colour has not been qualified for export.',
+    ) {
+      const preview = readMpfThumbnail(
+        new DataView(bytes.buffer, at + 6, length - 6),
+        imageBytes,
+        at + length,
       );
+      if (preview === null || thumbnailOffset !== undefined)
+        throw new Error(unsupportedExtraImage);
+      thumbnailOffset = preview;
+    }
     if (
       checkColour &&
       marker === 226 &&
@@ -321,6 +434,7 @@ async function inspectJpegHeader(blob: Blob, checkColour: boolean) {
           capture,
           gps,
           icc: null,
+          thumbnailOffset: undefined,
         };
       frame = { width, height, channels };
     }

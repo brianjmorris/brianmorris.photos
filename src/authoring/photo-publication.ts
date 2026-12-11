@@ -452,7 +452,9 @@ export class PhotoPublication {
         const heic = await inspectQualifiedHeic(prefix);
         ({ width, height, profileSha256: heicProfileSha256 } = heic);
       } else {
-        const qualified = newImport ? await inspectImportJpeg(prefix) : null;
+        const qualified = newImport
+          ? await inspectImportJpeg(prefix, attachment.byte_length)
+          : null;
         jpegImportProfileSha256 = qualified?.profileSha256;
         const frame = qualified ?? (await inspectJpeg(prefix));
         width = frame.orientation >= 5 ? frame.height : frame.width;

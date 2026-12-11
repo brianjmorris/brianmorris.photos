@@ -13,9 +13,9 @@ globalThis.onmessage = async (
       allowHeic && isHeicFile(file) ? await import('./heic-codec.ts') : null;
     const source = heic ? await heic.decodeHeic(file) : null;
     bitmap = source?.bitmap ?? null;
-    const header = source
-      ? null
-      : await (allowHeic ? inspectImportJpeg(file) : inspectJpeg(file));
+    const qualified =
+      !source && allowHeic ? await inspectImportJpeg(file) : null;
+    const header = source ? null : (qualified ?? (await inspectJpeg(file)));
     const rotated = (header?.orientation ?? 1) >= 5;
     const sourceWidth =
         source?.width ?? (rotated ? header!.height : header!.width),
@@ -31,7 +31,11 @@ globalThis.onmessage = async (
     const hash = Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
-    bitmap ??= await createImageBitmap(file, {
+    const primary =
+      qualified?.thumbnailOffset === undefined
+        ? file
+        : file.slice(0, qualified.thumbnailOffset, 'image/jpeg');
+    bitmap ??= await createImageBitmap(primary, {
       imageOrientation: 'from-image',
       resizeWidth: width,
       resizeHeight: height,
