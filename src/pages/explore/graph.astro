@@ -1,0 +1,150 @@
+---
+import { env } from 'cloudflare:workers';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { publicationHeaders } from '../../catalogue/live-photos.ts';
+import { jsonLdText, noIndex } from '../../discovery/page-metadata.ts';
+import { readPublicGraph } from '../../discovery/graph-catalogue.ts';
+import '../../flow/graph.css';
+
+for (const [key, value] of Object.entries(publicationHeaders()))
+  Astro.response.headers.set(key, value);
+Astro.response.headers.set('X-Robots-Tag', noIndex);
+const graph = env.CATALOGUE
+  ? await readPublicGraph(env.CATALOGUE).catch(() => null)
+  : null;
+if (!graph) Astro.response.status = 503;
+---
+
+<BaseLayout
+  title="Collection graph · Brian Morris Photography"
+  description="Explore connections between published tags and collections by the photographs they share."
+>
+  <div class="collection-graph" data-public-graph>
+    <header class="graph-heading">
+      <div>
+        <a class="graph-back" href="/">
+          ← All photographs
+        </a>
+        <h1>Collection graph</h1>
+        <p>Photographs connect the tags and collections they belong to.</p>
+      </div>
+      <a class="graph-search" href="/explore">
+        Search Explore <span aria-hidden="true">↗</span>
+      </a>
+    </header>
+    {graph?.nodes.length ? (
+      <>
+        <div class="graph-interactive" data-graph-interactive hidden>
+          <div class="graph-workspace">
+            <div
+              class="graph-stage"
+              data-graph-stage
+              tabindex="0"
+              role="group"
+              aria-label="Interactive collection graph"
+              aria-describedby="graph-instructions"
+            >
+              <div class="graph-world" data-graph-world>
+                <canvas data-graph-lines aria-hidden="true"></canvas>
+                <div class="graph-nodes" data-graph-nodes></div>
+              </div>
+            </div>
+            <div
+              class="graph-controls"
+              aria-label="Graph zoom controls"
+              role="group"
+            >
+              <button type="button" data-zoom-out aria-label="Zoom out">
+                −
+              </button>
+              <button type="button" data-zoom-in aria-label="Zoom in">
+                +
+              </button>
+              <button type="button" data-zoom-reset>
+                Reset view
+              </button>
+            </div>
+            <div class="graph-instructions">
+              <p id="graph-instructions">
+                Select a node to see what it shares. Larger nodes contain more
+                photos.
+              </p>
+              <ul aria-label="Graph legend">
+                <li>Tag</li>
+                <li>Collection</li>
+              </ul>
+            </div>
+          </div>
+          <aside
+            class="graph-inspector"
+            aria-label="Selected tag or collection"
+          >
+            <div aria-live="polite" aria-atomic="true">
+              <p class="graph-kind" data-graph-kind></p>
+              <h2 data-graph-title></h2>
+              <p class="graph-count" data-graph-count></p>
+            </div>
+            <img
+              class="graph-preview"
+              data-graph-preview
+              alt=""
+              loading="lazy"
+              decoding="async"
+              hidden
+            />
+            <a class="graph-open" data-graph-open>
+              View photographs <span aria-hidden="true">↗</span>
+            </a>
+            <div data-graph-group hidden>
+              <h3>Closely overlapping</h3>
+              <ul class="graph-neighbors" data-graph-members></ul>
+            </div>
+            <div data-graph-connections>
+              <h3>Shared photographs</h3>
+              <p data-graph-none hidden>
+                No direct connections in this view.
+              </p>
+              <ul class="graph-neighbors" data-graph-neighbors></ul>
+            </div>
+          </aside>
+        </div>
+        <details class="graph-directory" data-graph-directory open>
+          <summary>Browse tags and collections</summary>
+          {graph.limited && (
+            <p>
+              This overview shows the largest tags and collections.{' '}
+              <a href="/explore">Search Explore</a> for more.
+            </p>
+          )}
+          <ul>
+            {graph.nodes.map((node) => (
+              <li>
+                <a href={node.href}>{node.name}</a>
+                <span>
+                  {node.kind === 'tag' ? 'Tag' : 'Collection'} · {node.count}{' '}
+                  {node.count === 1 ? 'photo' : 'photos'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+        <script
+          is:inline
+          type="application/json"
+          data-graph-data
+          set:html={jsonLdText(graph)}
+        ></script>
+      </>
+    ) : (
+      <p class="graph-empty">
+        {graph
+          ? 'Connections will appear as tagged photographs are published.'
+          : 'The collection graph is temporarily unavailable.'}
+      </p>
+    )}
+  </div>
+</BaseLayout>
+
+<script>
+  import '../../flow/public-graph.ts';
+</script>

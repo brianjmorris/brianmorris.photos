@@ -30,6 +30,7 @@ export interface RelatedCollection {
   name: string;
   tagIds: string[];
   previews: { id: string; title: string; image: FlowImage }[];
+  alternatives?: { name: string; tagIds: string[] }[];
 }
 
 export type LiveScope =

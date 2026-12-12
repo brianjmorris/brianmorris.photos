@@ -22,6 +22,13 @@ import { discoverySource, seedDiscovery } from './helpers/discovery.mjs';
 import { seedCatalogue } from './helpers/catalogue-fixtures.mjs';
 import { attachBrowseFixtures } from './helpers/published-browse.mjs';
 import { readRelatedCollections } from '../src/discovery/related-collections.ts';
+import { readPublicGraph } from '../src/discovery/graph-catalogue.ts';
+import { overlapGroups, overlapKey } from '../src/discovery/graph.ts';
+import {
+  graphEmphasis,
+  graphWeights,
+  layoutGraph,
+} from '../src/flow/graph-layout.ts';
 import {
   readCategorySearchPage,
   readSearchLexicon,
@@ -99,6 +106,193 @@ it('ranks exact names and aliases before normalized word prefixes', () => {
   assert.equal(tag[1].matchedAlias, 'Tromsø');
   assert.equal(findPublicSearch(rows, 'lof har').collection[0].id, 'other');
   assert.equal(publicSearchHref(rows[3]), '/collections/other');
+});
+
+it('groups overlapping nodes without chaining and keeps graph emphasis independent of layout', () => {
+  const nodes = ['A', 'B', 'C'].map((id) => ({ id, count: 7 }));
+  const counts = new Map([
+    ['A\0B', 6],
+    ['B\0C', 6],
+    ['A\0C', 5],
+  ]);
+  const groups = overlapGroups(
+    nodes,
+    (a, b) => counts.get(overlapKey(a.id, b.id)) ?? 0,
+  );
+  assert.deepEqual(
+    groups.map((group) => group.map(({ id }) => id)),
+    [['A', 'B'], ['C']],
+  );
+  const graph = {
+    nodes: [...nodes, { id: 'D', count: 1 }],
+    edges: [
+      [0, 1, 6],
+      [1, 2, 6],
+    ],
+    groups: [[0, 1]],
+  };
+  const weights = graphWeights(graph);
+  const firstFocus = graphEmphasis(weights, 0);
+  assert.equal(firstFocus[0], 1);
+  assert(firstFocus[1] > firstFocus[2] && firstFocus[2] > firstFocus[3]);
+  assert.equal(firstFocus[3], 0);
+  const layout = layoutGraph(graph, weights);
+  assert.equal(new Set(layout.map(({ x, y }) => `${x},${y}`)).size, 4);
+  assert.deepEqual(layoutGraph(graph, weights), layout);
+});
+
+it('projects published graph counts and related groups through backfill and withdrawal', async () => {
+  const local = await createLocalCatalogue();
+  try {
+    const { db } = local;
+    await applyLocalMigrations(db, '0023_public_editorial_search.sql');
+    const catalogue = new CatalogueRepository(db);
+    const collections = new CollectionRepository(db);
+    const tags = [];
+    for (const name of [
+      'Kelp walks',
+      'Tidal pools',
+      'Headlands',
+      'Rock shelves',
+      'Forest',
+      'Private graph tag',
+    ]) {
+      const tag = await catalogue.createTag({ name });
+      tags.push(tag.tagId);
+      if (name !== 'Private graph tag')
+        await db
+          .prepare('INSERT INTO published_tags VALUES (?,1)')
+          .bind(tag.tagId)
+          .run();
+    }
+    const [a, b, c, d, e] = tags;
+    const photos = [];
+    for (const tagIds of [
+      [a, b, d],
+      [a, b, d],
+      [a, b, d],
+      [a, b, c, d],
+      [b, c],
+      [e],
+    ]) {
+      const draft = await catalogue.createPhoto(tagIds);
+      const firstPublishedAt = 1000 + photos.length;
+      const id = draft.photoId;
+      await db.batch([
+        db
+          .prepare('INSERT INTO published_photos VALUES (?,1,?)')
+          .bind(id, firstPublishedAt),
+        ...tagIds.map((tag) =>
+          db
+            .prepare('INSERT INTO published_photo_tags VALUES (?,1,?,?)')
+            .bind(id, tag, firstPublishedAt),
+        ),
+      ]);
+      photos.push({ id, tagIds, firstPublishedAt });
+    }
+    await attachBrowseFixtures(db, photos);
+    const published = [];
+    for (const [name, tagIds] of [
+      ['Low tide', [a, b]],
+      ['Rock pools', [a, d]],
+      ['The headlands', [b, c]],
+    ]) {
+      const collection = await collections.createDraft({
+        name,
+        tagIds,
+        notes: '',
+        featuredOrder: null,
+        coverPhotoId: null,
+      });
+      await db
+        .prepare('INSERT INTO published_collections VALUES (?,1)')
+        .bind(collection.collectionId)
+        .run();
+      published.push({ ...collection, tagIds });
+    }
+    await applyLocalMigrations(db);
+
+    const [lowTide, rockPools] = published;
+    function assertCounts(graph, live) {
+      const sets = graph.nodes.map((node) => {
+        const [kind, identity] = node.id.split(':');
+        const filter =
+          kind === 'tag'
+            ? [identity]
+            : published.find((item) => item.collectionId === identity).tagIds;
+        return new Set(
+          live
+            .filter(({ tagIds }) => filter.every((tag) => tagIds.includes(tag)))
+            .map(({ id }) => id),
+        );
+      });
+      const expected = new Map();
+      for (const [index, node] of graph.nodes.entries()) {
+        assert.equal(node.count, sets[index].size);
+        for (let other = index + 1; other < graph.nodes.length; other++) {
+          const shared = [...sets[index]].filter((photo) =>
+            sets[other].has(photo),
+          ).length;
+          if (shared)
+            expected.set(overlapKey(node.id, graph.nodes[other].id), shared);
+        }
+      }
+      const actual = new Map(
+        graph.edges.map(([first, second, shared]) => [
+          overlapKey(graph.nodes[first].id, graph.nodes[second].id),
+          shared,
+        ]),
+      );
+      assert.deepEqual(actual, expected);
+    }
+    const graph = await readPublicGraph(db);
+    assert.equal(graph.version, 1);
+    assert.equal(graph.nodes.length, 8);
+    assert(!JSON.stringify(graph).includes('Private graph tag'));
+    assertCounts(graph, photos);
+    assert(
+      graph.groups.some(
+        (group) =>
+          group.length === 2 &&
+          group.every((index) => graph.nodes[index].kind === 'collection'),
+      ),
+    );
+    const [related] = await readRelatedCollections(db, photos[0].id, 1);
+    assert.equal(related.name, lowTide.name);
+    assert.equal(related.alternatives[0].name, rockPools.name);
+
+    await db.batch(
+      photos
+        .slice(0, 2)
+        .map(({ id }) =>
+          db
+            .prepare('DELETE FROM catalogue_live_photos WHERE photo_id=?')
+            .bind(id),
+        ),
+    );
+    const withdrawn = await readPublicGraph(db);
+    assertCounts(withdrawn, photos.slice(2));
+    assert(
+      withdrawn.groups.every((group) =>
+        group.every((index) => withdrawn.nodes[index].kind === 'tag'),
+      ),
+    );
+    assert.equal((await readRelatedCollections(db, photos[2].id, 1)).length, 2);
+
+    await db
+      .prepare('INSERT INTO catalogue_live_photos VALUES (?,?)')
+      .bind(photos[0].id, 2)
+      .run();
+    const restored = await readPublicGraph(db);
+    assertCounts(restored, [photos[0], ...photos.slice(2)]);
+    assert(
+      restored.groups.some((group) =>
+        group.every((index) => restored.nodes[index].kind === 'collection'),
+      ),
+    );
+  } finally {
+    await local.close();
+  }
 });
 
 it('backfills and seeks the live browse projection with indexed, release-bound windows', async (context) => {
@@ -362,6 +556,14 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
           .prepare('INSERT INTO published_collections VALUES (?,?)')
           .bind(collectionId, revision),
       ),
+    );
+    const overview = await readPublicGraph(db);
+    assert.equal(overview.nodes.length, 48);
+    assert(overview.limited);
+    const graphBytes = gzipSync(JSON.stringify(overview)).length;
+    assert(graphBytes < 100 * 1024);
+    context.diagnostic(
+      `Graph overview, 48 nodes and ${overview.edges.length} exact overlaps: ${graphBytes} gzip bytes.`,
     );
     const firstCollections = await readCategorySearchPage(
       db,

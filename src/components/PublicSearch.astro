@@ -34,7 +34,12 @@ const { previous, next } = searchPageLinks(query, category, searchPage);
     <a class="search-back" href="/">
       ← All photographs
     </a>
-    <h1>Explore</h1>
+    <div class="search-heading">
+      <h1>Explore</h1>
+      <a class="search-graph" href="/explore/graph">
+        Collection graph <span aria-hidden="true">↗</span>
+      </a>
+    </div>
     <form role="search" action="/explore" method="get">
       <label for="catalogue-search">
         Search places, collections, tags, captions and Notes
@@ -141,6 +146,18 @@ const { previous, next } = searchPageLinks(query, category, searchPage);
     font-family: Georgia, serif;
     font-size: clamp(2.75rem, 6vw, 5rem);
     letter-spacing: -0.045em;
+  }
+
+  .search-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.75rem 2rem;
+  }
+
+  .search-graph {
+    color: var(--accent);
+    text-underline-offset: 0.2em;
   }
 
   label {

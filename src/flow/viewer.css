@@ -109,6 +109,13 @@
   font-weight: 600;
 }
 
+.flow-discovery {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 0.35rem;
+}
+
 .flow-explore:hover {
   background: #e5eee3;
 }
@@ -385,6 +392,22 @@
   display: grid;
   gap: 1.2rem;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.flow-related-alternatives {
+  margin-top: 0.65rem;
+  font-size: 0.85rem;
+}
+
+.flow-related-alternatives summary {
+  cursor: pointer;
+  min-height: 2rem;
+}
+
+.flow-related-alternatives a {
+  display: block;
+  padding: 0.3rem 0;
+  color: var(--accent);
 }
 
 .flow-related article {

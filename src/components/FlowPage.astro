@@ -73,9 +73,14 @@ const next = flowStepHref(state, index, 1);
           Sample photographs
         </a>
       ) : (
-        <a class="flow-explore" href="/explore">
-          Explore <span aria-hidden="true">↗</span>
-        </a>
+        <nav class="flow-discovery" aria-label="Explore the catalogue">
+          <a class="flow-explore" href="/explore/graph">
+            Graph
+          </a>
+          <a class="flow-explore" href="/explore">
+            Search <span aria-hidden="true">↗</span>
+          </a>
+        </nav>
       )}
     </header>
     <main class="flow-main" id="photograph" data-flow={JSON.stringify(state)}>

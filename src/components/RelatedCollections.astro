@@ -44,6 +44,20 @@ const { items, photoId } = Astro.props;
             ))}
           </ul>
         )}
+        {item.alternatives?.length && (
+          <details class="flow-related-alternatives">
+            <summary>Similar collections ({item.alternatives.length})</summary>
+            <div>
+              {item.alternatives.map((other) => (
+                <a
+                  href={photoHref({ kind: 'tags', ids: other.tagIds }, photoId)}
+                >
+                  {other.name}
+                </a>
+              ))}
+            </div>
+          </details>
+        )}
       </article>
     ))}
   </div>
@@ -53,6 +67,14 @@ const { items, photoId } = Astro.props;
         <a></a>
       </h3>
       <ul></ul>
+      <details
+        class="flow-related-alternatives"
+        data-related-alternatives
+        hidden
+      >
+        <summary></summary>
+        <div></div>
+      </details>
     </article>
   </template>
   <template data-related-preview>
