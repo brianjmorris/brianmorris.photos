@@ -112,6 +112,13 @@ export function isSelectedTag(scope: FlowScope, id: string) {
   return (scope.kind === 'tag' || scope.kind === 'sample') && scope.id === id;
 }
 
+export function photoGraphHref(scope: FlowScope, tags: FlowTag[]) {
+  const tag = tags.find(({ id }) => isSelectedTag(scope, id)) ?? tags[0];
+  return tag
+    ? withParams('/explore/graph', { focus: `tag:${tag.id}` })
+    : '/explore/graph';
+}
+
 export function flowStep(
   state: FlowState,
   index: number,

@@ -1,9 +1,6 @@
+@import './photography-theme.css';
+
 .flow-page {
-  --paper: #f8f9f5;
-  --ink: #29302b;
-  --muted: #596456;
-  --line: #dce0d5;
-  --accent: #4e683e;
   --stage-height: clamp(16rem, 70svh, 64rem);
   background:
     radial-gradient(ellipse at 50% 12rem, #eef3ee, transparent 42rem),
@@ -270,6 +267,30 @@
 
 .flow-tags a::after {
   content: '↗' / '';
+}
+
+.flow-mini-graph {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--accent);
+  font-size: 0.78rem;
+  text-underline-offset: 0.26em;
+}
+
+.flow-mini-graph:hover {
+  text-decoration: underline;
+}
+
+.flow-mini-graph svg {
+  width: 2rem;
+  fill: currentColor;
+}
+
+.flow-mini-graph line {
+  stroke: currentColor;
+  stroke-opacity: 0.55;
 }
 
 .flow-status {

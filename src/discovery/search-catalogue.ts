@@ -18,6 +18,7 @@ const lexiconSize = 192 * 1024;
 const pageSize = 1500;
 
 class SearchReleaseChanged extends Error {}
+type SearchSource = SearchCategory | 'graph' | null;
 
 interface SearchRow {
   kind: PublicSearchEntry['kind'];
@@ -33,7 +34,7 @@ interface SearchRow {
 // arbitrary photo metadata are needed to assemble the public lexicon.
 async function readSearchPage(
   db: CatalogueDatabase,
-  category: SearchCategory | null = null,
+  category: SearchSource = null,
   after?: PublicSearchEntry,
 ) {
   const { results } = await db
@@ -46,19 +47,19 @@ async function readSearchPage(
           )) AS aliases
         FROM published_tags p JOIN tag_public t ON t.tag_id=p.tag_id AND t.revision=p.tag_revision
         JOIN catalogue_browse_counts n ON n.kind='tag' AND n.view_id=t.tag_id
-        WHERE (?4 IS NULL OR ?4='tag')
+        WHERE (?4 IS NULL OR ?4 IN ('tag','graph'))
           AND (?1<'tag' OR (?1='tag' AND t.tag_id>?2)) AND n.photo_count>0
         UNION ALL
         SELECT 'place',v.id,v.name,n.photo_count,v.parents,NULL
         FROM catalogue_browse_counts n JOIN catalogue_browse_places v ON v.id=n.view_id
-        WHERE (?4 IS NULL OR ?4='place') AND n.kind='place' AND n.photo_count>0
+        WHERE (?4 IS NULL OR ?4 IN ('place','graph')) AND n.kind='place' AND n.photo_count>0
           AND (?1<'place' OR (?1='place' AND v.id>?2))
         UNION ALL
         SELECT 'collection',c.collection_id,c.name,n.photo_count,NULL,NULL
         FROM published_collections p JOIN collection_public c
           ON c.collection_id=p.collection_id AND c.revision=p.collection_revision
         JOIN catalogue_collection_counts n ON n.collection_id=c.collection_id
-        WHERE (?4 IS NULL OR ?4='collection') AND c.name IS NOT NULL AND n.photo_count>0
+        WHERE (?4 IS NULL OR ?4 IN ('collection','graph')) AND c.name IS NOT NULL AND n.photo_count>0
           AND (?1<'collection' OR (?1='collection' AND c.collection_id>?2))
         ORDER BY kind,id LIMIT ?3
       )
@@ -212,7 +213,7 @@ async function readEditorialMatches(
 async function readNamedMatches(
   db: CatalogueDatabase,
   query: string,
-  category: SearchCategory | null,
+  category: SearchSource,
   limit: number,
   page: Awaited<ReturnType<typeof readSearchPage>>,
 ) {
@@ -232,6 +233,43 @@ async function readNamedMatches(
     );
   }
   return results;
+}
+
+export async function readGraphNamePage(
+  db: CatalogueDatabase,
+  raw: string,
+  request: SearchPageRequest,
+): Promise<SearchPage> {
+  const query = raw.slice(0, searchQueryLimit);
+  async function readWindow(requested: SearchPageRequest): Promise<SearchPage> {
+    const page = await readSearchPage(db, 'graph');
+    const number = requested.version === page.version ? requested.number : 1;
+    const offset = (number - 1) * searchPageSize;
+    const results = await readNamedMatches(
+      db,
+      query,
+      'graph',
+      offset + searchPageSize + 1,
+      page,
+    );
+    const hasNext = searchNameGroups.some(
+      ({ kind }) => results[kind].length > offset + searchPageSize,
+    );
+    for (const { kind } of searchNameGroups)
+      results[kind] = results[kind].slice(offset, offset + searchPageSize);
+    return { version: page.version, number, results, hasNext };
+  }
+  try {
+    const page = await readWindow(request);
+    if (
+      page.number === 1 ||
+      searchNameGroups.some(({ kind }) => page.results[kind].length)
+    )
+      return page;
+  } catch (error) {
+    if (!(error instanceof SearchReleaseChanged)) throw error;
+  }
+  return readWindow({ number: 1, version: null });
 }
 
 export async function readSearchResults(

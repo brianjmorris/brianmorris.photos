@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+import '../flow/photography-theme.css';
 import {
   normalizeSearch,
   publicSearchDetail,
@@ -27,12 +28,13 @@ const { previous, next } = searchPageLinks(query, category, searchPage);
 ---
 
 <BaseLayout
+  pageClass="photography-page"
   title="Explore · Brian Morris Photography"
   description="Search published places, collections, tags, photo captions and collection notes."
 >
   <div class="explore" data-search>
     <a class="search-back" href="/">
-      ← All photographs
+      ← Home
     </a>
     <div class="search-heading">
       <h1>Explore</h1>
@@ -122,15 +124,13 @@ const { previous, next } = searchPageLinks(query, category, searchPage);
 
 <style>
   .explore {
-    --accent: #245c3c;
-    --line: #d8e1d7;
-    --muted: #526254;
     min-height: 70vh;
   }
 
   :global(body:has(.explore)) {
     background:
-      radial-gradient(ellipse at 70% 0%, #ebf2ea, transparent 45rem), #f8f9f5;
+      radial-gradient(ellipse at 70% 0%, #ebf2ea, transparent 45rem),
+      var(--paper);
   }
 
   .search-back {

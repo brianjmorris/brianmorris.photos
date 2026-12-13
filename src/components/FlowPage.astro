@@ -3,6 +3,7 @@ import {
   filmWindow,
   flowStepHref,
   isSelectedTag,
+  photoGraphHref,
   photoHref,
   photoSources,
   tagScope,
@@ -39,10 +40,17 @@ const { start, end } = filmWindow(photos.length, index);
 const wholeCollection = !boundaries.previous && !boundaries.next;
 const previous = flowStepHref(state, index, -1);
 const next = flowStepHref(state, index, 1);
+const spokes = [
+  [26, 10],
+  [8, 15],
+  [17, 3],
+  [19, 19],
+  [4, 6],
+];
 ---
 
 <!doctype html>
-<html lang="en" class="flow-page">
+<html lang="en" class="photography-page flow-page">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -139,6 +147,28 @@ const next = flowStepHref(state, index, 1);
                 </li>
               ))}
             </ul>
+            {!sample && (
+              <a
+                class="flow-mini-graph"
+                data-mini-graph
+                href={photoGraphHref(scope, photo.tags)}
+                hidden={!photo.tags.length}
+              >
+                <svg viewBox="0 0 30 22" aria-hidden="true">
+                  {spokes.map(([x, y], index) => (
+                    <g
+                      data-graph-spoke
+                      display={index >= photo.tags.length ? 'none' : undefined}
+                    >
+                      <line x1="14" y1="11" x2={x} y2={y} />
+                      <circle cx={x} cy={y} r="1.8" />
+                    </g>
+                  ))}
+                  <circle cx="14" cy="11" r="3" />
+                </svg>
+                Photo connections
+              </a>
+            )}
           </div>
           <nav class="flow-controls" aria-label="Photograph navigation">
             <a
