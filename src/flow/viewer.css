@@ -1,9 +1,6 @@
+@import './photography-theme.css';
+
 .flow-page {
-  --paper: #f8f9f5;
-  --ink: #29302b;
-  --muted: #596456;
-  --line: #dce0d5;
-  --accent: #4e683e;
   --stage-height: clamp(16rem, 70svh, 64rem);
   background:
     radial-gradient(ellipse at 50% 12rem, #eef3ee, transparent 42rem),
@@ -107,6 +104,13 @@
   border-radius: 2rem;
   background: #ffffffa6;
   font-weight: 600;
+}
+
+.flow-discovery {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 0.35rem;
 }
 
 .flow-explore:hover {
@@ -265,6 +269,30 @@
   content: '↗' / '';
 }
 
+.flow-mini-graph {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--accent);
+  font-size: 0.78rem;
+  text-underline-offset: 0.26em;
+}
+
+.flow-mini-graph:hover {
+  text-decoration: underline;
+}
+
+.flow-mini-graph svg {
+  width: 2rem;
+  fill: currentColor;
+}
+
+.flow-mini-graph line {
+  stroke: currentColor;
+  stroke-opacity: 0.55;
+}
+
 .flow-status {
   margin: 0;
   color: var(--muted);
@@ -385,6 +413,22 @@
   display: grid;
   gap: 1.2rem;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.flow-related-alternatives {
+  margin-top: 0.65rem;
+  font-size: 0.85rem;
+}
+
+.flow-related-alternatives summary {
+  cursor: pointer;
+  min-height: 2rem;
+}
+
+.flow-related-alternatives a {
+  display: block;
+  padding: 0.3rem 0;
+  color: var(--accent);
 }
 
 .flow-related article {

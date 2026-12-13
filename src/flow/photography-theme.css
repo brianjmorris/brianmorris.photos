@@ -1,0 +1,11 @@
+.photography-page {
+  --paper: #f8f9f5;
+  --ink: #29302b;
+  --muted: #596456;
+  --line: #dce0d5;
+  --accent: #4e683e;
+  --wash: #e5eee3;
+  background: var(--paper);
+  color: var(--ink);
+  color-scheme: light;
+}

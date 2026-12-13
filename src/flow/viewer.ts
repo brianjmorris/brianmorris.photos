@@ -9,6 +9,7 @@ import {
   flowStepHref,
   isSelectedTag,
   photoFromUrl,
+  photoGraphHref,
   photoHref,
   photoSources,
   tagScope,
@@ -57,6 +58,9 @@ export function initializeFlow(viewer: HTMLElement) {
   const caption = viewer.querySelector<HTMLElement>('[data-caption]')!;
   const place = viewer.querySelector<HTMLElement>('[data-place]')!;
   const tags = viewer.querySelector<HTMLUListElement>('[data-tags]')!;
+  const miniGraph =
+    viewer.querySelector<HTMLAnchorElement>('[data-mini-graph]');
+  const spokes = miniGraph?.querySelectorAll('[data-graph-spoke]');
   const collectionTags = viewer.querySelectorAll<HTMLAnchorElement>(
     '[data-collection-tag]',
   );
@@ -236,6 +240,16 @@ export function initializeFlow(viewer: HTMLElement) {
         return item;
       }),
     );
+    if (miniGraph && spokes) {
+      miniGraph.hidden = !photo.tags.length;
+      miniGraph.href = photoGraphHref(scope, photo.tags);
+      spokes.forEach((spoke, index) => {
+        spoke.setAttribute(
+          'display',
+          index < photo.tags.length ? 'inline' : 'none',
+        );
+      });
+    }
     for (const link of collectionTags) {
       link.href = photoHref(
         tagScope(scope, link.dataset.collectionTag!),

@@ -30,6 +30,7 @@ export interface RelatedCollection {
   name: string;
   tagIds: string[];
   previews: { id: string; title: string; image: FlowImage }[];
+  alternatives?: { name: string; tagIds: string[] }[];
 }
 
 export type LiveScope =
@@ -109,6 +110,13 @@ export function tagScope(scope: FlowScope, id: string): FlowScope {
 export function isSelectedTag(scope: FlowScope, id: string) {
   if (scope.kind === 'tags') return scope.ids.includes(id);
   return (scope.kind === 'tag' || scope.kind === 'sample') && scope.id === id;
+}
+
+export function photoGraphHref(scope: FlowScope, tags: FlowTag[]) {
+  const tag = tags.find(({ id }) => isSelectedTag(scope, id)) ?? tags[0];
+  return tag
+    ? withParams('/explore/graph', { focus: `tag:${tag.id}` })
+    : '/explore/graph';
 }
 
 export function flowStep(

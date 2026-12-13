@@ -22,8 +22,28 @@ import { discoverySource, seedDiscovery } from './helpers/discovery.mjs';
 import { seedCatalogue } from './helpers/catalogue-fixtures.mjs';
 import { attachBrowseFixtures } from './helpers/published-browse.mjs';
 import { readRelatedCollections } from '../src/discovery/related-collections.ts';
+import { readPublicGraph } from '../src/discovery/graph-catalogue.ts';
+import {
+  graphNeighborhoodHref,
+  graphStartingNode,
+  overlapGroups,
+  overlapKey,
+  readGraphConnectionCursor,
+} from '../src/discovery/graph.ts';
+import { graphLabelOpacities } from '../src/flow/graph-labels.ts';
+import {
+  faceSpherePoint,
+  graphEmphasis,
+  graphWeights,
+  initialGraphRotation,
+  layoutSphere,
+  layoutSphericalGraph,
+  projectGraph,
+  rotateSphere,
+} from '../src/flow/graph-layout.ts';
 import {
   readCategorySearchPage,
+  readGraphNamePage,
   readSearchLexicon,
   readSearchResults,
 } from '../src/discovery/search-catalogue.ts';
@@ -99,6 +119,616 @@ it('ranks exact names and aliases before normalized word prefixes', () => {
   assert.equal(tag[1].matchedAlias, 'Tromsø');
   assert.equal(findPublicSearch(rows, 'lof har').collection[0].id, 'other');
   assert.equal(publicSearchHref(rows[3]), '/collections/other');
+});
+
+it('groups overlapping nodes without chaining and keeps graph emphasis independent of layout', () => {
+  const nodes = ['A', 'B', 'C'].map((id) => ({ id, count: 7 }));
+  const counts = new Map([
+    ['A\0B', 6],
+    ['B\0C', 6],
+    ['A\0C', 5],
+  ]);
+  const groups = overlapGroups(
+    nodes,
+    (a, b) => counts.get(overlapKey(a.id, b.id)) ?? 0,
+  );
+  assert.deepEqual(
+    groups.map((group) => group.map(({ id }) => id)),
+    [['A', 'B'], ['C']],
+  );
+  const graph = {
+    nodes: [...nodes, { id: 'D', count: 1 }],
+    edges: [
+      [0, 1, 6],
+      [1, 2, 6],
+    ],
+    groups: [[0, 1]],
+  };
+  const weights = graphWeights(graph);
+  const firstFocus = graphEmphasis(weights, 0);
+  assert.equal(firstFocus[0], 1);
+  assert(firstFocus[1] > firstFocus[2] && firstFocus[2] > firstFocus[3]);
+  assert.equal(firstFocus[3], 0);
+  const layout = layoutSphericalGraph(graph, weights);
+  assert.equal(
+    new Set(layout.points.map(({ x, y, z }) => `${x},${y},${z}`)).size,
+    4,
+  );
+  assert.deepEqual(layoutSphericalGraph(graph, weights), layout);
+});
+
+it('sizes markers and sets their depth by the number of connections in view', () => {
+  const graph = {
+    nodes: [100, 2, 10, 1].map((count) => ({ count })),
+    edges: [
+      [1, 2, 1],
+      [1, 3, 1],
+    ],
+  };
+  const { points, radius, markerRadii } = layoutSphericalGraph(
+    graph,
+    graphWeights(graph),
+  );
+  assert(markerRadii[1] > markerRadii[2] && markerRadii[2] > markerRadii[0]);
+  assert.equal(markerRadii[2], markerRadii[3]);
+  const frontDepth = (index) =>
+    projectGraph(points, radius, faceSpherePoint(points[index]))[index].depth;
+  assert(Math.abs(frontDepth(1) - 1) < 1e-9);
+  assert(Math.abs(frontDepth(0) - 0.86) < 1e-9);
+  assert(frontDepth(1) > frontDepth(2) && frontDepth(2) > frontDepth(0));
+});
+
+it('expands a dense graph while keeping room between nodes', () => {
+  const layout = layoutSphere(48);
+  const extent = (axis) => {
+    const coordinates = layout.map((point) => point[axis]);
+    return Math.max(...coordinates) - Math.min(...coordinates);
+  };
+  for (const axis of ['x', 'y', 'z']) assert(extent(axis) > 750);
+  for (const [index, a] of layout.entries()) {
+    for (const b of layout.slice(index + 1)) {
+      assert(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) * 0.8 > 44);
+    }
+  }
+});
+
+it('rotates a sphere through a full turn and can bring any node to the front', () => {
+  const sphere = layoutSphere(3);
+  const radius = Math.hypot(sphere[0].x, sphere[0].y, sphere[0].z);
+  assert(
+    sphere.every(
+      ({ x, y, z }) => Math.abs(Math.hypot(x, y, z) - radius) < 1e-9,
+    ),
+  );
+  const forward = projectGraph(sphere, radius, initialGraphRotation);
+  const reversed = projectGraph(
+    sphere,
+    radius,
+    rotateSphere(initialGraphRotation, Math.PI, 0),
+  );
+  assert(Math.abs(forward[0].depth + reversed[0].depth) < 1e-9);
+  const fullTurn = projectGraph(
+    sphere,
+    radius,
+    rotateSphere(initialGraphRotation, 2 * Math.PI, 0),
+  );
+  assert(Math.abs(forward[0].x - fullTurn[0].x) < 1e-9);
+  for (const [index, point] of sphere.entries()) {
+    const front = projectGraph(sphere, radius, faceSpherePoint(point))[index];
+    assert(Math.hypot(front.x, front.y) < 1e-9);
+    assert(Math.abs(front.depth - 1) < 1e-9);
+  }
+});
+
+it('places a collection between its defining tags on the sphere', () => {
+  const graph = {
+    nodes: Array.from({ length: 12 }, (_, i) => ({
+      id: i === 0 ? 'collection:coast' : `tag:${i}`,
+      count: 10,
+      ...(i === 0 && { definingTags: ['tag:8', 'tag:10'] }),
+    })),
+    edges: [
+      [0, 8, 1],
+      [0, 10, 1],
+      [0, 1, 8],
+    ],
+    groups: [],
+  };
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const unarranged = layoutSphere(graph.nodes.length);
+  const graphLayout = layoutSphericalGraph(graph, graphWeights(graph));
+  const { radius, points: layout } = graphLayout;
+  const directions = layout.map(({ x, y, z }) => {
+    const scale = radius / Math.hypot(x, y, z);
+    return { x: x * scale, y: y * scale, z: z * scale };
+  });
+  assert(
+    unarranged.every((slot) =>
+      directions.some((point) => dist(point, slot) < 1e-9),
+    ),
+  );
+  const [collection] = layout;
+  for (const i of [8, 10]) {
+    assert(
+      dist(collection, layout[i]) < dist(unarranged[0], unarranged[i]) * 0.65,
+    );
+  }
+  const mean = {
+    x: (layout[8].x + layout[10].x) / 2,
+    y: (layout[8].y + layout[10].y) / 2,
+    z: (layout[8].z + layout[10].z) / 2,
+  };
+  assert(dist(collection, mean) < dist(collection, layout[1]));
+  assert.deepEqual(
+    graphLayout,
+    layoutSphericalGraph(graph, graphWeights(graph)),
+  );
+});
+
+it('fades labels as they cross each other, foreground markers, and the viewport edge', () => {
+  const marker = (x, y, depth, radius = 8) => ({
+    x,
+    y,
+    depth,
+    radius,
+    label: {
+      left: x - 25,
+      right: x + 25,
+      top: y + radius + 6,
+      bottom: y + radius + 21,
+    },
+  });
+  const viewport = { width: 300, height: 200 };
+  const front = marker(70, 45, 0.9);
+  const labelAt = (x, depth = 0.6) => marker(x, 45, depth);
+  const opacityAt = (x, depth) =>
+    graphLabelOpacities([front, labelAt(x, depth)], viewport, [])[1];
+  const clear = opacityAt(120);
+  const touching = opacityAt(118);
+  assert(clear > touching && touching > 0);
+  assert.equal(opacityAt(110), 0);
+  assert.equal(opacityAt(170), clear);
+  assert.equal(opacityAt(120, -0.4), 0);
+  assert(opacityAt(269) > 0 && opacityAt(269) < clear);
+  assert.deepEqual(
+    graphLabelOpacities([front, labelAt(110)], viewport, [1]),
+    [0, 1],
+  );
+
+  const cross = (depth) =>
+    graphLabelOpacities([front, labelAt(110, depth)], viewport, []);
+  assert.equal(cross(0.9)[0], cross(0.9)[1]);
+  assert(Math.abs(cross(0.899)[0] - cross(0.901)[0]) < 0.02);
+
+  const intersectingDot = marker(120, 60, 0.95);
+  const touchingDot = marker(120, 53, 0.95);
+  const fadedByDot = (dot) =>
+    graphLabelOpacities(
+      [labelAt(120), { ...dot, label: labelAt(220).label }],
+      viewport,
+      [],
+    )[0];
+  assert(clear > fadedByDot(touchingDot));
+  assert(fadedByDot(touchingDot) > fadedByDot(intersectingDot));
+});
+
+it('starts with a randomly chosen connected node that has at least three photographs', () => {
+  const graph = {
+    nodes: [1, 4, 8, 2].map((count) => ({ count })),
+    edges: [
+      [0, 1, 1],
+      [0, 2, 1],
+    ],
+  };
+  assert.equal(
+    graphStartingNode(graph, () => 0),
+    1,
+  );
+  assert.equal(
+    graphStartingNode(graph, () => 0.99),
+    2,
+  );
+  assert.equal(
+    graphStartingNode({ nodes: [{ count: 1 }, { count: 2 }], edges: [] }),
+    1,
+  );
+});
+
+it('pages all 1,004 connections of one published graph node in either direction', async (context) => {
+  const local = await createLocalCatalogue();
+  try {
+    const { db } = local;
+    await applyLocalMigrations(db);
+    const hub = 'hub';
+    const anchor = `tag:${hub}`;
+    const neighbors = Array.from(
+      { length: 1004 },
+      (_, i) => `${i % 2 ? 'a' : 'z'}-${String(i).padStart(4, '0')}`,
+    );
+    const tags = JSON.stringify([hub, ...neighbors]);
+    const photos = [];
+    const sharedCounts = new Map();
+    for (let offset = 0; offset < neighbors.length; offset += 32) {
+      const group = neighbors.slice(offset, offset + 32);
+      const shared = offset % 64 === 0 ? 2 : 1;
+      for (const id of group) sharedCounts.set(`tag:${id}`, shared);
+      for (let repeat = 0; repeat < shared; repeat++) {
+        photos.push({
+          id: `graph-photo-${photos.length}`,
+          firstPublishedAt: 1700000000000 + photos.length,
+          tagIds: [hub, ...group],
+          metadata: { city: null, region: null, country: null },
+        });
+      }
+    }
+    const photoJson = JSON.stringify(photos);
+    const statement = (sql, json) => db.prepare(sql).bind(json);
+    await db.batch([
+      statement(
+        'INSERT INTO tags (id, created_at) SELECT value,0 FROM json_each(?)',
+        tags,
+      ),
+      statement(
+        "INSERT INTO tag_drafts (tag_id, revision, created_at, name, normalized_name) SELECT value,1,0,'Graph '||value,'graph '||value FROM json_each(?)",
+        tags,
+      ),
+      statement(
+        'UPDATE tags SET draft_revision=1 WHERE id IN (SELECT value FROM json_each(?))',
+        tags,
+      ),
+      statement(
+        'INSERT INTO published_tags SELECT value,1 FROM json_each(?)',
+        tags,
+      ),
+      statement(
+        "INSERT INTO photos (id, created_at) SELECT value->>'id',0 FROM json_each(?)",
+        photoJson,
+      ),
+      statement(
+        "INSERT INTO photo_draft_tags SELECT p.value->>'id',1,t.value FROM json_each(?) p,json_each(p.value,'$.tagIds') t",
+        photoJson,
+      ),
+      statement(
+        "INSERT INTO photo_drafts SELECT value->>'id',1,0 FROM json_each(?)",
+        photoJson,
+      ),
+      statement(
+        "UPDATE photos SET draft_revision=1 WHERE id IN (SELECT value->>'id' FROM json_each(?))",
+        photoJson,
+      ),
+      statement(
+        "INSERT INTO published_photos SELECT value->>'id',1,value->>'firstPublishedAt' FROM json_each(?)",
+        photoJson,
+      ),
+      statement(
+        "INSERT INTO published_photo_tags SELECT p.value->>'id',1,t.value,p.value->>'firstPublishedAt' FROM json_each(?) p,json_each(p.value,'$.tagIds') t",
+        photoJson,
+      ),
+    ]);
+    await attachBrowseFixtures(db, photos);
+    const { results: queryPlan } = await db
+      .prepare(
+        'EXPLAIN QUERY PLAN SELECT first_node FROM catalogue_graph_overlap WHERE second_node=?',
+      )
+      .bind(anchor)
+      .all();
+    assert(
+      queryPlan.some(({ detail }) =>
+        detail.includes('catalogue_graph_overlap_second'),
+      ),
+    );
+    const expected = [...sharedCounts]
+      .sort(([a, aCount], [b, bCount]) => bCount - aCount || (a < b ? -1 : 1))
+      .map(([id]) => id);
+    const ids = (graph) => graph.nodes.slice(1).map(({ id }) => id);
+    const first = await readPublicGraph(db, anchor, true);
+    const pages = [first];
+    assert.equal(first.connectionPage.previous, undefined);
+    for (let offset = 47; offset < expected.length; offset += 47) {
+      const next = pages.at(-1).connectionPage.next;
+      const href = new URL(
+        graphNeighborhoodHref(anchor, next),
+        'https://example.test',
+      );
+      const cursor = readGraphConnectionCursor(href.searchParams);
+      assert.deepEqual(cursor, next);
+      const page = await readPublicGraph(db, anchor, true, cursor);
+      assert.equal(page.nodes[0].id, anchor);
+      assert.deepEqual(ids(page), expected.slice(offset, offset + 47));
+      const byNeighbor = new Map(
+        page.edges.flatMap(([a, b, shared]) =>
+          a === 0
+            ? [[page.nodes[b].id, shared]]
+            : b === 0
+              ? [[page.nodes[a].id, shared]]
+              : [],
+        ),
+      );
+      assert.deepEqual(
+        ids(page).map((id) => byNeighbor.get(id)),
+        ids(page).map((id) => sharedCounts.get(id)),
+      );
+      pages.push(page);
+    }
+    const last = pages.at(-1);
+    assert.equal(last.connectionPage.next, undefined);
+    let page = last;
+    for (const expectedPage of pages.slice(0, -1).reverse()) {
+      assert(page.connectionPage.previous);
+      page = await readPublicGraph(
+        db,
+        anchor,
+        true,
+        page.connectionPage.previous,
+      );
+      assert.deepEqual(ids(page), ids(expectedPage));
+    }
+    assert.equal(page.connectionPage.previous, undefined);
+    for (const cursor of [
+      { ...first.connectionPage.next, version: first.version + 1 },
+      { ...first.connectionPage.next, node: 'tag:missing-cursor' },
+    ]) {
+      assert.deepEqual(await readPublicGraph(db, anchor, true, cursor), first);
+    }
+    assert.equal(
+      readGraphConnectionCursor(
+        new URLSearchParams({
+          after: 'tag:one',
+          before: 'tag:two',
+          v: '1',
+        }),
+      ),
+      undefined,
+    );
+    assert.deepEqual(pages.flatMap(ids), expected);
+    const found = await readGraphNamePage(db, 'Graph', {
+      number: 1,
+      version: null,
+    });
+    assert.equal(found.results.tag.length, 20);
+    assert(found.hasNext);
+    const foundNext = await readGraphNamePage(db, 'Graph', {
+      number: 2,
+      version: found.version,
+    });
+    assert(
+      foundNext.results.tag.every(
+        ({ id }) => !found.results.tag.some((node) => node.id === id),
+      ),
+    );
+    const exact = await readGraphNamePage(db, 'Graph z-1002', {
+      number: 1,
+      version: null,
+    });
+    const overview = await readPublicGraph(db);
+    assert.equal(exact.results.tag[0].id, 'z-1002');
+    assert(!overview.nodes.some(({ id }) => id === 'tag:z-1002'));
+    context.diagnostic(
+      `1,005 published graph nodes, 1,004 connections, ${pages.length} bounded views.`,
+    );
+  } finally {
+    await local.close();
+  }
+});
+
+it('projects published graph counts and related groups through backfill and withdrawal', async () => {
+  const local = await createLocalCatalogue();
+  try {
+    const { db } = local;
+    await applyLocalMigrations(db, '0023_public_editorial_search.sql');
+    const catalogue = new CatalogueRepository(db);
+    const collections = new CollectionRepository(db);
+    const tags = [];
+    for (const name of [
+      'Kelp walks',
+      'Tidal pools',
+      'Headlands',
+      'Rock shelves',
+      'Forest',
+      'Private graph tag',
+    ]) {
+      const tag = await catalogue.createTag({ name });
+      tags.push(tag.tagId);
+      if (name !== 'Private graph tag')
+        await db
+          .prepare('INSERT INTO published_tags VALUES (?,1)')
+          .bind(tag.tagId)
+          .run();
+    }
+    const [a, b, c, d, e] = tags;
+    const photos = [];
+    for (const tagIds of [
+      [a, b, d],
+      [a, b, d],
+      [a, b, d],
+      [a, b, c, d],
+      [b, c],
+      [e],
+    ]) {
+      const draft = await catalogue.createPhoto(tagIds);
+      const firstPublishedAt = 1000 + photos.length;
+      const id = draft.photoId;
+      await db.batch([
+        db
+          .prepare('INSERT INTO published_photos VALUES (?,1,?)')
+          .bind(id, firstPublishedAt),
+        ...tagIds.map((tag) =>
+          db
+            .prepare('INSERT INTO published_photo_tags VALUES (?,1,?,?)')
+            .bind(id, tag, firstPublishedAt),
+        ),
+      ]);
+      const metadata =
+        photos.length < 4
+          ? { city: 'Acton', region: 'Ontario', country: 'Canada' }
+          : {
+              city: 'Acton',
+              region: 'Massachusetts',
+              country: 'United States',
+            };
+      photos.push({ id, tagIds, firstPublishedAt, metadata });
+    }
+    await attachBrowseFixtures(db, photos);
+    const published = [];
+    for (const [name, tagIds] of [
+      ['Low tide', [a, b]],
+      ['Rock pools', [a, d]],
+      ['The headlands', [b, c]],
+    ]) {
+      const collection = await collections.createDraft({
+        name,
+        tagIds,
+        notes: '',
+        featuredOrder: null,
+        coverPhotoId: null,
+      });
+      await db
+        .prepare('INSERT INTO published_collections VALUES (?,1)')
+        .bind(collection.collectionId)
+        .run();
+      published.push({ ...collection, tagIds });
+    }
+    await applyLocalMigrations(db);
+
+    const [lowTide, rockPools] = published;
+    const placeKeys = new Map(
+      (
+        await db
+          .prepare('SELECT id,place_key FROM catalogue_browse_places')
+          .all()
+      ).results.map(({ id, place_key }) => [id, JSON.parse(place_key)]),
+    );
+    function assertCounts(graph, live) {
+      const sets = graph.nodes.map((node) => {
+        const [kind, identity] = node.id.split(':');
+        if (kind === 'place') {
+          const [level, ...fields] = placeKeys.get(identity);
+          const keys = ['place', 'city', 'region', 'country'];
+          return new Set(
+            live
+              .filter(({ metadata }) =>
+                fields.every(
+                  (field, index) =>
+                    index < level ||
+                    (metadata[keys[index]] ?? '').toLowerCase() === field,
+                ),
+              )
+              .map(({ id }) => id),
+          );
+        }
+        const filter =
+          kind === 'tag'
+            ? [identity]
+            : published.find((item) => item.collectionId === identity).tagIds;
+        return new Set(
+          live
+            .filter(({ tagIds }) => filter.every((tag) => tagIds.includes(tag)))
+            .map(({ id }) => id),
+        );
+      });
+      const expected = new Map();
+      for (const [index, node] of graph.nodes.entries()) {
+        assert.equal(node.count, sets[index].size);
+        for (let other = index + 1; other < graph.nodes.length; other++) {
+          const shared = [...sets[index]].filter((photo) =>
+            sets[other].has(photo),
+          ).length;
+          if (shared)
+            expected.set(overlapKey(node.id, graph.nodes[other].id), shared);
+        }
+      }
+      const actual = new Map(
+        graph.edges.map(([first, second, shared]) => [
+          overlapKey(graph.nodes[first].id, graph.nodes[second].id),
+          shared,
+        ]),
+      );
+      assert.deepEqual(actual, expected);
+    }
+    const graph = await readPublicGraph(db);
+    assert.equal(graph.version, 1);
+    assert.equal(graph.nodes.filter(({ kind }) => kind !== 'place').length, 8);
+    assert(!JSON.stringify(graph).includes('Private graph tag'));
+    assertCounts(graph, photos);
+    for (const node of graph.nodes.filter(
+      ({ kind }) => kind === 'collection',
+    )) {
+      const definition = published.find(
+        ({ collectionId }) => node.id === `collection:${collectionId}`,
+      );
+      assert.deepEqual(
+        node.definingTags,
+        definition.tagIds.map((id) => `tag:${id}`).sort(),
+      );
+    }
+    const focused = await readPublicGraph(db, `tag:${d}`, true);
+    assert.equal(focused.around, `tag:${d}`);
+    assert.equal(focused.nodes[0].id, focused.around);
+    assertCounts(focused, photos);
+    const locationPage = await readGraphNamePage(db, 'Acton', {
+      number: 1,
+      version: null,
+    });
+    assert.equal(locationPage.results.place.length, 2);
+    assert.equal(locationPage.results.tag.length, 0);
+    const acton = locationPage.results.place.find(({ context }) =>
+      context.includes('Ontario'),
+    );
+    const locations = await readPublicGraph(db, `place:${acton.id}`, true);
+    const actonNode = locations.nodes[0];
+    const ontario = locations.nodes.find(
+      ({ id }) => id === actonNode.parentPlace,
+    );
+    const canada = locations.nodes.find(({ id }) => id === ontario.parentPlace);
+    assert.deepEqual(
+      [actonNode.name, ontario.name, canada.name],
+      ['Acton', 'Ontario', 'Canada'],
+    );
+    assertCounts(locations, photos);
+    assert.deepEqual(await readPublicGraph(db, `tag:${tags[5]}`, true), graph);
+    assert(
+      graph.groups.some(
+        (group) =>
+          group.length === 2 &&
+          group.every((index) => graph.nodes[index].kind === 'collection'),
+      ),
+    );
+    const [related] = await readRelatedCollections(db, photos[0].id, 1);
+    assert.equal(related.name, lowTide.name);
+    assert.equal(related.alternatives[0].name, rockPools.name);
+
+    await db.batch(
+      photos
+        .slice(0, 2)
+        .map(({ id }) =>
+          db
+            .prepare('DELETE FROM catalogue_live_photos WHERE photo_id=?')
+            .bind(id),
+        ),
+    );
+    const withdrawn = await readPublicGraph(db);
+    assertCounts(withdrawn, photos.slice(2));
+    assert(
+      withdrawn.groups.every((group) =>
+        group.every((index) => withdrawn.nodes[index].kind === 'tag'),
+      ),
+    );
+    assert.equal((await readRelatedCollections(db, photos[2].id, 1)).length, 2);
+
+    await db
+      .prepare('INSERT INTO catalogue_live_photos VALUES (?,?)')
+      .bind(photos[0].id, 2)
+      .run();
+    const restored = await readPublicGraph(db);
+    assertCounts(restored, [photos[0], ...photos.slice(2)]);
+    assert(
+      restored.groups.some((group) =>
+        group.every((index) => restored.nodes[index].kind === 'collection'),
+      ),
+    );
+  } finally {
+    await local.close();
+  }
 });
 
 it('backfills and seeks the live browse projection with indexed, release-bound windows', async (context) => {
@@ -362,6 +992,26 @@ it('backfills and seeks the live browse projection with indexed, release-bound w
           .prepare('INSERT INTO published_collections VALUES (?,?)')
           .bind(collectionId, revision),
       ),
+    );
+    const overview = await readPublicGraph(db);
+    assert.equal(overview.nodes.length, 48);
+    assert(overview.limited);
+    const omitted = denseTags.find(
+      (id) => !overview.nodes.some((node) => node.id === `tag:${id}`),
+    );
+    assert(omitted);
+    const neighborhood = await readPublicGraph(db, `tag:${omitted}`);
+    assert.equal(neighborhood.nodes.length, 48);
+    assert.equal(neighborhood.around, `tag:${omitted}`);
+    assert.equal(neighborhood.nodes[0].id, neighborhood.around);
+    assert.equal(
+      neighborhood.edges.filter(([a, b]) => a === 0 || b === 0).length,
+      47,
+    );
+    const graphBytes = gzipSync(JSON.stringify(overview)).length;
+    assert(graphBytes < 100 * 1024);
+    context.diagnostic(
+      `Graph overview, 48 nodes and ${overview.edges.length} exact overlaps: ${graphBytes} gzip bytes.`,
     );
     const firstCollections = await readCategorySearchPage(
       db,

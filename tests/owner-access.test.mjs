@@ -484,8 +484,9 @@ describe('private request boundary', () => {
     try {
       const publicPage = await mf.dispatchFetch('https://photos.example.test/');
       assert.equal(publicPage.status, 200);
-      assert(
-        (await publicPage.text()).includes('A new collection is taking shape.'),
+      assert.match(
+        await publicPage.text(),
+        /<main\b[^>]*>\s*<h1>Brian Morris<\/h1>\s*<p>Photography is coming soon\.<\/p>\s*<\/main>/,
       );
       assert.notEqual(
         publicPage.headers.get('Cache-Control'),

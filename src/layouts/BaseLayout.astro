@@ -6,13 +6,14 @@ interface Props {
   title: string;
   description: string;
   metadata?: PageMetadata;
+  pageClass?: string;
 }
 
-const { title, description, metadata } = Astro.props;
+const { title, description, metadata, pageClass } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" class={pageClass}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -36,8 +37,8 @@ const { title, description, metadata } = Astro.props;
 <style is:global>
   :root {
     font-family: system-ui, sans-serif;
-    color: #242424;
-    background: #f7f6f2;
+    color: var(--ink, #242424);
+    background: var(--paper, #f7f6f2);
     line-height: 1.5;
     color-scheme: light;
   }

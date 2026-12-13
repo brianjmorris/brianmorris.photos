@@ -320,7 +320,12 @@ export async function verifyPhotoPublication(
     /<h2 id="collection-name">Toronto, Canada<\/h2>/,
   );
   assert.equal((await publicGet('/places/' + canada.id)).status, 200);
-  assert.match(await (await publicGet('/')).text(), /Approved harbour/);
+  const homeHtml = await (await publicGet('/')).text();
+  assert.match(homeHtml, /<p>Photography is coming soon\.<\/p>/);
+  assert.doesNotMatch(homeHtml, /Approved harbour/);
+  const legacyPhoto = await publicGet('/?photo=' + id);
+  assert.equal(legacyPhoto.status, 200);
+  assert.match(await legacyPhoto.text(), /Approved harbour/);
   assert.deepEqual(await (await publicGet('/api/public/version')).json(), {
     version: candidate.version,
   });
@@ -501,10 +506,8 @@ export async function verifyPhotoPublication(
     await afterTag.text(),
     /No published photographs match this collection/,
   );
-  assert.match(
-    await (await publicGet('/')).text(),
-    /A new collection is taking shape/,
-  );
+  assert.equal((await publicGet('/?photo=' + id)).status, 404);
+  assert.equal(await (await publicGet('/')).text(), homeHtml);
   assert.equal((await getStatus()).live, null);
   assert.equal(await catalogue.getPublishedPhotoMetadata(id), null);
   assert.deepEqual(await catalogue.listPublishedTagPhotos(tag.tagId, 1), []);

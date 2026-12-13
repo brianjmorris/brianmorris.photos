@@ -1,0 +1,149 @@
+---
+import { env } from 'cloudflare:workers';
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import { publicationHeaders } from '../../../catalogue/live-photos.ts';
+import { graphNeighborhoodHref } from '../../../discovery/graph.ts';
+import { noIndex } from '../../../discovery/page-metadata.ts';
+import { readGraphNamePage } from '../../../discovery/search-catalogue.ts';
+import {
+  normalizeSearch,
+  readSearchPageRequest,
+  searchQueryLimit,
+  type SearchPage,
+} from '../../../discovery/search.ts';
+import '../../../flow/graph.css';
+
+for (const [key, value] of Object.entries(publicationHeaders()))
+  Astro.response.headers.set(key, value);
+Astro.response.headers.set('X-Robots-Tag', noIndex);
+
+const params = Astro.url.searchParams;
+const query = (params.get('q') ?? '').slice(0, searchQueryLimit).trim();
+const fullScreen = params.get('view') === '3d';
+const graphUrl = fullScreen ? '/explore/graph?view=3d' : '/explore/graph';
+const searched = !!normalizeSearch(query);
+let page: SearchPage | null = null;
+if (searched) {
+  page = env.CATALOGUE
+    ? await readGraphNamePage(
+        env.CATALOGUE,
+        query,
+        readSearchPageRequest(params),
+      ).catch(() => null)
+    : null;
+  if (!page) Astro.response.status = 503;
+}
+
+function findHref(number: number, version: number) {
+  const search = new URLSearchParams({ q: query });
+  if (fullScreen) search.set('view', '3d');
+  if (number > 1) {
+    search.set('page', String(number));
+    search.set('v', String(version));
+  }
+  return '/explore/graph/find?' + search;
+}
+
+if (page?.number === 1 && params.has('page')) {
+  const redirect = Astro.redirect(findHref(1, page.version), 302);
+  redirect.headers.set('Cache-Control', 'no-store');
+  return redirect;
+}
+
+const groups = [
+  { kind: 'tag', label: 'Tags', entries: page?.results.tag ?? [] },
+  {
+    kind: 'collection',
+    label: 'Collections',
+    entries: page?.results.collection ?? [],
+  },
+  { kind: 'place', label: 'Locations', entries: page?.results.place ?? [] },
+];
+const hasMatches = groups.some(({ entries }) => entries.length);
+const counts = new Intl.NumberFormat();
+---
+
+<BaseLayout
+  pageClass="photography-page graph-page"
+  title="Find in graph · Brian Morris Photography"
+  description="Find a published tag, collection or location and open its photography connections."
+>
+  <div class="collection-graph graph-finder">
+    <header class="graph-heading">
+      <div>
+        <a class="graph-back" href={graphUrl}>
+          ← Back to graph
+        </a>
+        <h1>Find in graph</h1>
+      </div>
+    </header>
+    <form class="graph-finder-form" action="/explore/graph/find" role="search">
+      {fullScreen && <input type="hidden" name="view" value="3d" />}
+      <label for="graph-find-query">Tag, collection or location</label>
+      <input
+        id="graph-find-query"
+        name="q"
+        type="search"
+        value={query}
+        maxlength={searchQueryLimit}
+        enterkeyhint="search"
+        required
+      />
+      <button type="submit">Find</button>
+    </form>
+    {searched && !page && <p>Search is temporarily unavailable.</p>}
+    {searched && page && !hasMatches && (
+      <p>No matching tags, collections or locations.</p>
+    )}
+    {page && hasMatches && (
+      <div class="graph-finder-results">
+        {groups
+          .filter(({ entries }) => entries.length)
+          .map(({ kind, label, entries }) => (
+            <section aria-labelledby={'find-' + kind}>
+              <h2 id={'find-' + kind}>{label}</h2>
+              <ul>
+                {entries.map(({ id, name, count, matchedAlias, context }) => (
+                  <li>
+                    <a
+                      href={
+                        graphNeighborhoodHref(kind + ':' + id) +
+                        (fullScreen ? '&view=3d' : '')
+                      }
+                    >
+                      <span>{name}</span>
+                      <small>
+                        {context && <>{context} · </>}
+                        {counts.format(count)}{' '}
+                        {count === 1 ? 'photograph' : 'photographs'}
+                        {matchedAlias && <> · Matches {matchedAlias}</>}
+                      </small>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        {(page.number > 1 || page.hasNext) && (
+          <nav class="graph-connection-pages" aria-label="Graph search results">
+            {page.number > 1 && (
+              <a href={findHref(page.number - 1, page.version)} rel="prev">
+                Previous results
+              </a>
+            )}
+            {page.hasNext && (
+              <a href={findHref(page.number + 1, page.version)} rel="next">
+                More results
+              </a>
+            )}
+          </nav>
+        )}
+      </div>
+    )}
+  </div>
+</BaseLayout>
+
+<script>
+  import { initializeGraphTheme } from '../../../flow/graph-theme.ts';
+  initializeGraphTheme();
+</script>

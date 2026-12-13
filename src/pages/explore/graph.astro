@@ -1,0 +1,255 @@
+---
+import { env } from 'cloudflare:workers';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { publicationHeaders } from '../../catalogue/live-photos.ts';
+import { jsonLdText, noIndex } from '../../discovery/page-metadata.ts';
+import { readPublicGraph } from '../../discovery/graph-catalogue.ts';
+import {
+  graphNeighborhoodHref,
+  graphNodeId,
+  graphNodeLabel,
+  readGraphConnectionCursor,
+} from '../../discovery/graph.ts';
+import '../../flow/graph.css';
+
+for (const [key, value] of Object.entries(publicationHeaders()))
+  Astro.response.headers.set(key, value);
+Astro.response.headers.set('X-Robots-Tag', noIndex);
+const around = Astro.url.searchParams.get('around');
+const focus = Astro.url.searchParams.get('focus');
+const useAround = around !== null && graphNodeId.test(around);
+const requestedNode = useAround
+  ? around
+  : focus && graphNodeId.test(focus)
+    ? focus
+    : null;
+const graph = env.CATALOGUE
+  ? await readPublicGraph(
+      env.CATALOGUE,
+      requestedNode,
+      useAround,
+      useAround ? readGraphConnectionCursor(Astro.url.searchParams) : undefined,
+    ).catch(() => null)
+  : null;
+if (!graph) Astro.response.status = 503;
+if (
+  graph?.around &&
+  useAround &&
+  !graph.connectionPage?.cursor &&
+  (Astro.url.searchParams.has('after') || Astro.url.searchParams.has('before'))
+) {
+  const redirect = Astro.redirect(graphNeighborhoodHref(graph.around), 302);
+  redirect.headers.set('Cache-Control', 'no-store');
+  return redirect;
+}
+const { previous, next } = graph?.connectionPage ?? {};
+const anchorName = graph?.nodes.find(({ id }) => id === graph.around)?.name;
+---
+
+<BaseLayout
+  pageClass="photography-page graph-page"
+  title="Collection graph · Brian Morris Photography"
+  description="Explore how published photographs connect tags, collections and locations."
+>
+  <div class="collection-graph" data-public-graph>
+    <header class="graph-heading">
+      <div>
+        <a class="graph-back" href="/">
+          ← Home
+        </a>
+        <h1>Collection graph</h1>
+        <p>Explore connections between tags, collections and locations.</p>
+      </div>
+      <a class="graph-search" href="/explore/graph/find">
+        Find in graph <span aria-hidden="true">↗</span>
+      </a>
+    </header>
+    {graph?.nodes.length ? (
+      <>
+        <div class="graph-interactive" data-graph-interactive hidden>
+          <div class="graph-workspace">
+            <div
+              class="graph-controls"
+              aria-label="Graph view controls"
+              role="group"
+            >
+              <button type="button" data-zoom-out aria-label="Zoom out">
+                −
+              </button>
+              <button type="button" data-zoom-in aria-label="Zoom in">
+                +
+              </button>
+              <button type="button" aria-label="Reset view" data-zoom-reset>
+                Reset<span class="graph-control-detail"> view</span>
+              </button>
+              <button type="button" data-graph-expand>
+                Full screen
+              </button>
+              <a
+                class="graph-find-full"
+                href="/explore/graph/find?view=3d"
+                aria-label="Find in graph"
+              >
+                Find
+              </a>
+              <button
+                type="button"
+                data-graph-theme
+                aria-pressed="false"
+                aria-label="Dark mode"
+              >
+                Dark<span class="graph-control-detail"> mode</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Exit full screen"
+                data-graph-collapse
+                hidden
+              >
+                Exit<span class="graph-control-detail"> full screen</span>
+              </button>
+            </div>
+            <div
+              class="graph-stage"
+              data-graph-stage
+              tabindex="0"
+              role="group"
+              aria-label="Interactive collection graph"
+              aria-describedby="graph-instructions"
+            >
+              <div class="graph-world" data-graph-world>
+                <svg data-graph-lines aria-hidden="true"></svg>
+                <div class="graph-nodes" data-graph-nodes></div>
+              </div>
+            </div>
+            <div class="graph-instructions">
+              <p id="graph-instructions">
+                Drag or use the arrow keys to rotate. Scroll or pinch to zoom.
+              </p>
+              <ul aria-label="Graph legend">
+                {(['tag', 'collection', 'place'] as const)
+                  .filter((kind) =>
+                    graph.nodes.some((node) => node.kind === kind),
+                  )
+                  .map((kind) => (
+                    <li data-kind={kind}>{graphNodeLabel(kind)}</li>
+                  ))}
+              </ul>
+            </div>
+          </div>
+          <aside class="graph-inspector" aria-label="Selected graph node">
+            <div aria-live="polite" aria-atomic="true">
+              <p class="graph-kind" data-graph-kind></p>
+              <h2 data-graph-title></h2>
+              <p class="graph-count" data-graph-count></p>
+            </div>
+            <img
+              class="graph-preview"
+              data-graph-preview
+              alt=""
+              loading="lazy"
+              decoding="async"
+              hidden
+            />
+            <a class="graph-open" data-graph-open>
+              View photographs <span aria-hidden="true">↗</span>
+            </a>
+            <a class="graph-around" data-graph-around hidden>
+              Explore connections
+            </a>
+            <div data-graph-group hidden>
+              <h3>Closely overlapping</h3>
+              <ul class="graph-neighbors" data-graph-members></ul>
+            </div>
+            <div data-graph-geography hidden>
+              <h3>Geography</h3>
+              <ul class="graph-neighbors" data-graph-places></ul>
+            </div>
+            <div data-graph-connections>
+              <h3>Shared photographs</h3>
+              <p data-graph-none hidden>
+                No direct connections in this view.
+              </p>
+              <ul class="graph-neighbors" data-graph-neighbors></ul>
+            </div>
+            {graph.around && (previous || next) && (
+              <nav
+                class="graph-connection-pages"
+                aria-label="Pages of graph connections"
+              >
+                <small data-graph-page-context hidden>
+                  Connections for {anchorName}
+                </small>
+                {previous && (
+                  <a
+                    href={graphNeighborhoodHref(graph.around, previous)}
+                    rel="prev"
+                  >
+                    Previous connections
+                  </a>
+                )}
+                {next && (
+                  <a
+                    href={graphNeighborhoodHref(graph.around, next)}
+                    rel="next"
+                  >
+                    More connections
+                  </a>
+                )}
+              </nav>
+            )}
+          </aside>
+        </div>
+        <dialog
+          class="graph-dialog"
+          data-graph-dialog
+          aria-label="Collection graph"
+        ></dialog>
+        <details class="graph-directory" data-graph-directory open>
+          <summary>Browse graph nodes</summary>
+          {graph.limited && (
+            <p>
+              {graph.around
+                ? 'This view starts with geography and strong connections for one node.'
+                : 'This overview starts with the largest tags, collections and locations.'}{' '}
+              {graph.around && (
+                <>
+                  <a href="/explore/graph">Back to the overview</a>
+                  {' · '}
+                </>
+              )}
+              <a href="/explore">Search Explore</a> for more.
+            </p>
+          )}
+          <ul>
+            {graph.nodes.map((node) => (
+              <li>
+                <a href={node.href}>{node.name}</a>
+                <span>
+                  {graphNodeLabel(node.kind)} · {node.count}{' '}
+                  {node.count === 1 ? 'photo' : 'photos'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+        <script
+          is:inline
+          type="application/json"
+          data-graph-data
+          set:html={jsonLdText(graph)}
+        ></script>
+      </>
+    ) : (
+      <p class="graph-empty">
+        {graph
+          ? 'Connections will appear as tagged photographs are published.'
+          : 'The collection graph is temporarily unavailable.'}
+      </p>
+    )}
+  </div>
+</BaseLayout>
+
+<script>
+  import '../../flow/public-graph.ts';
+</script>

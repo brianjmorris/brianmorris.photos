@@ -51,6 +51,21 @@ export function relatedCollectionNavigation(
           previews.append(itemTemplate);
         }
         if (!previews.childElementCount) previews.remove();
+        if (item.alternatives?.length) {
+          const alternatives = article.querySelector<HTMLDetailsElement>(
+            '[data-related-alternatives]',
+          )!;
+          alternatives.querySelector('summary')!.textContent =
+            `Similar collections (${item.alternatives.length})`;
+          const links = alternatives.querySelector('div')!;
+          for (const other of item.alternatives) {
+            const link = document.createElement('a');
+            link.textContent = other.name;
+            link.href = photoHref({ kind: 'tags', ids: other.tagIds }, photo);
+            links.append(link);
+          }
+          alternatives.hidden = false;
+        }
         list.append(article);
       }
       section.hidden = !items.length;

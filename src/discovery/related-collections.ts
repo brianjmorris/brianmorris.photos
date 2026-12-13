@@ -4,6 +4,7 @@ import {
   type PublicationVariant,
 } from '../catalogue/live-photos.ts';
 import type { RelatedCollection } from '../flow/view.ts';
+import { overlapGroups } from './graph.ts';
 
 interface PreviewRow {
   id: string;
@@ -12,8 +13,11 @@ interface PreviewRow {
   variant: PublicationVariant;
 }
 interface RelatedRow {
+  id: string;
   name: string;
+  count: number;
   tag_set_key: string;
+  overlaps: string;
   previews: string;
   cover: string | null;
 }
@@ -33,7 +37,7 @@ export function relatedCollectionsStatement(
   return db
     .prepare(
       `WITH choices AS MATERIALIZED (
-    SELECT p.collection_id,p.name,p.cover_photo_id,i.tag_set_key,
+    SELECT p.collection_id,p.name,p.cover_photo_id,i.tag_set_key,n.photo_count,
       row_number() OVER (ORDER BY n.photo_count>1 DESC,p.featured_order IS NULL,p.featured_order,
         json_array_length(i.tag_set_key) DESC,p.name COLLATE NOCASE,m.collection_id) AS rank
     FROM catalogue_collection_members m
@@ -42,9 +46,14 @@ export function relatedCollectionsStatement(
     JOIN collections i ON i.id=m.collection_id
     JOIN catalogue_collection_counts n ON n.collection_id=m.collection_id
     WHERE m.photo_id=?1 AND p.name IS NOT NULL AND i.tag_set_key<>?2
-    ORDER BY rank LIMIT 3
+    ORDER BY rank LIMIT 12
   )
-  SELECT c.name,c.tag_set_key,
+  SELECT c.collection_id AS id,c.name,c.photo_count AS count,c.tag_set_key,
+    (SELECT json_group_object(o.collection_id,p.shared_count) FROM choices o
+      JOIN catalogue_graph_overlap p
+        ON p.first_node='collection:'||min(c.collection_id,o.collection_id)
+        AND p.second_node='collection:'||max(c.collection_id,o.collection_id)
+      WHERE o.rank>c.rank) AS overlaps,
     (SELECT json_group_array(${preview('w.photo_id', 'l', 'j')}) FROM (
       SELECT m.photo_id FROM catalogue_collection_members m
       WHERE m.collection_id=c.collection_id AND m.photo_id<>?1
@@ -77,7 +86,15 @@ export async function readRelatedCollections(
   ])) as [Rows<{ version: number }>, Rows<RelatedRow>];
   if (active.results[0]?.version !== version) return null;
   const seen = new Set([photo]);
-  return memberships.results.map((row) => {
+  const candidates = memberships.results.map((row) => ({
+    ...row,
+    shared: JSON.parse(row.overlaps) as Record<string, number>,
+  }));
+  const groups = overlapGroups(
+    candidates,
+    (a, b) => a.shared[b.id] ?? b.shared[a.id] ?? 0,
+  );
+  return groups.slice(0, 3).map(([row, ...alternatives]) => {
     const options = JSON.parse(row.previews) as PreviewRow[];
     if (row.cover) options.unshift(JSON.parse(row.cover) as PreviewRow);
     const previews: RelatedCollection['previews'] = [];
@@ -99,6 +116,12 @@ export async function readRelatedCollections(
       name: row.name,
       tagIds: JSON.parse(row.tag_set_key) as string[],
       previews,
+      ...(alternatives.length && {
+        alternatives: alternatives.map(({ name, tag_set_key }) => ({
+          name,
+          tagIds: JSON.parse(tag_set_key) as string[],
+        })),
+      }),
     };
   });
 }

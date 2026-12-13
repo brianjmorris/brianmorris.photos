@@ -1,9 +1,24 @@
 ---
 import PublishedFlow from '../components/PublishedFlow.astro';
 import { publicFlowPage } from '../flow/public-page.ts';
+import BaseLayout from '../layouts/BaseLayout.astro';
 
-const page = await publicFlowPage(Astro, { kind: 'all' });
+const params = Astro.url.searchParams;
+const page =
+  params.has('photo') || params.has('cursor')
+    ? await publicFlowPage(Astro, { kind: 'all' })
+    : null;
 if (page instanceof Response) return page;
 ---
 
-<PublishedFlow {page} />
+{page ? (
+  <PublishedFlow {page} />
+) : (
+  <BaseLayout
+    title="Brian Morris · Photography"
+    description="Photography by Brian Morris is coming soon."
+  >
+    <h1>Brian Morris</h1>
+    <p>Photography is coming soon.</p>
+  </BaseLayout>
+)}
